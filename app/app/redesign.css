@@ -398,3 +398,7 @@
 }
 :root[data-theme="dark"]:has(.visitor-flow, .visitor-plan) .start-scene img[class*="mascot"] { border-radius: 0; -webkit-mask-image: radial-gradient(closest-side, #000 80%, transparent 100%); mask-image: radial-gradient(closest-side, #000 80%, transparent 100%); }
 :root[data-theme="dark"] .start-skyline { color: #5b4699; }
+/* Secondary actions inside the app («احذف بيانات زيارتي», «اربط بشاشة») are white pills: their label takes the brand
+   colour. The blanket `.visitor-plan .cta { color: #fff }` rule had left them white on white. */
+.visitor-plan .cta.secondary { color: var(--purple); }
+.visitor-plan .cta.secondary:disabled { color: var(--ink-3); }
