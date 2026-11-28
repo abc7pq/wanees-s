@@ -13,7 +13,7 @@ type AssistantSource = { id: string; name: string; zone?: string; zoneName?: str
 type ChatDirections = { targetId: string; targetName: string; totalWalkMin: number; avoided: string[]; crowdedOnRoute: string[] };
 type ChatMsg = { role: "agent" | "user" | "typing"; text: string; options?: AssistantSource[]; ui?: A2uiMessage[] | null; handoff?: boolean; directions?: ChatDirections | null; plan?: Stop[] | null };
 // What the call screen shows right now. It follows the engine's reply for the turn (redesign §4).
-type CallStage = { kind: "base" } | { kind: "cards"; items: AssistantSource[] } | { kind: "plan"; confirmed: boolean } | { kind: "saved" } | { kind: "nav"; targetId: string; targetName: string } | { kind: "map"; view: MapView } | { kind: "proposal" };
+type CallStage = { kind: "base" } | { kind: "cards"; items: AssistantSource[] } | { kind: "plan"; confirmed: boolean } | { kind: "saved" } | { kind: "nav"; targetId: string; targetName: string } | { kind: "proposal" };
 type Alert = { stop_act: string; stop_name: string; zone: string; level: number; text: string; suggestion: { id: string; name: string } };
 type PlanDiff = { removed?: { name: string }[]; added?: { name: string; start?: number }[]; moved?: { name: string; from?: { start: number }; to?: { start: number } }[] };
 type ReplanProposal = { id: string; kind?: "assistant" | "live"; candidate: Itinerary; baseItineraryId?: string; baseLiveRevision?: string; proposalExpiresAt?: string | null; diff: PlanDiff; reason?: string; announcedAt?: string; incentive?: IncentiveDisplay | null };
@@ -36,7 +36,6 @@ import { clock12, clockRange12 } from "@/lib/clock-format";
 import { applyReplanOutcome, sendReplanDecision, STALE_PROPOSAL_MESSAGE } from "@/lib/replan-decision";
 import { preferencesFromSnapshot as savedPreferences } from "@/lib/visitor-preferences";
 import { understandMessage } from "@/lib/visitor-understanding";
-import type { MapView } from "@/lib/map-request";
 import type { GuideState } from "@/components/PrecisionGuide";
 import { TURN_ICON, bearingDegrees, buildManeuvers, describeManeuver, distanceAlongPath, distanceFromPath, nextManeuver } from "@/lib/maneuvers";
 import { VisitorDialog } from "@/components/VisitorDialog";
@@ -558,11 +557,6 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
     requestAnimationFrame(() => document.getElementById("visitor-tab-map")?.focus());
   };
 
-  const displayAssistantMap = (view: MapView, inCall = false) => {
-    if (inCall) setCallStage({ kind: "map", view });
-    else { setMapFocus(view.focusId); revealMap(); }
-  };
-
   // الزائر المسجّل: من يتذكره هذا الجهاز، وهل التسجيل مطلوب قبل بدء الزيارة
   useEffect(() => {
     if (isPitch) { setVisitorCheck("done"); return; }
@@ -680,7 +674,7 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
       // beside them, and the engine builds the plan from what they say; a plan imposed first would turn
       // every change into a proposal to approve. «كمّل بالكتابة» or ending the call builds the safe plan.
       const conversationFirst = Boolean(options.call) && !text && !saved;
-      if (!itinerary && !conversationFirst && !reply.mapView) {
+      if (!itinerary && !conversationFirst) {
         const plan = (await durableRequest(`/api/v1/events/${encodeURIComponent(eventSlug)}/itinerary`, {
           method: "POST",
           body: JSON.stringify({ generatedReason: text ? "visitor_conversation" : saved ? "returning_visitor" : "voice_call" }),
@@ -701,13 +695,12 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
       setMessages(text ? [
         { role: "user", text },
         { role: "agent", text: reply.message, ui: Array.isArray(reply.ui) ? reply.ui : null, directions: reply.directions ?? null, plan: reply.itinerary?.stops?.length ? reply.itinerary.stops : null },
-        ...(reply.itinerary || reply.mapView ? [] : [{ role: "agent" as const, text: "وجهزت لك جولة مبدئية بافتراضات آمنة، وكل ما قلت لي أكثر عدّلتها.", plan: itinerary?.stops?.length ? itinerary.stops : null }]),
+        ...(reply.itinerary ? [] : [{ role: "agent" as const, text: "وجهزت لك جولة مبدئية بافتراضات آمنة، وكل ما قلت لي أكثر عدّلتها.", plan: itinerary?.stops?.length ? itinerary.stops : null }]),
       ] : [{ role: "agent", text: reply.message }]);
       setOpeningText("");
       setPhase("plan");
       if (text) setHomeView("chat");
       if (options.call) openCallAfterStart();
-      else if (reply.mapView) displayAssistantMap(reply.mapView);
       else selectTab("itinerary");
       if (itinerary) {
         trackDurable(eventSlug, "itinerary_created");
@@ -1229,8 +1222,7 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
   };
 
   // Each engine reply during a call decides what the call screen shows next (redesign §4).
-  const noteCallReply = (data: { intent?: string; itinerary?: Itinerary | null; proposal?: { id?: string } | null; directions?: ChatDirections | null; sources?: AssistantSource[]; mapView?: MapView }) => {
-    if (data.mapView) { displayAssistantMap(data.mapView, true); return; }
+  const noteCallReply = (data: { intent?: string; itinerary?: Itinerary | null; proposal?: { id?: string } | null; directions?: ChatDirections | null; sources?: AssistantSource[] }) => {
     if (data.proposal?.id) { setCallStage({ kind: "proposal" }); return; }
     // A plan the engine just built is shown as a schedule to look at; the confirmation comes after the
     // visitor says yes and the saved plan has been read back from the server (confirmPlanInCall).
@@ -1299,7 +1291,6 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
         setMessages((m) => [...m.filter((x) => x.role !== "typing"), { role: "agent", text: data.message, options, ui: Array.isArray(data.ui) ? data.ui : null, handoff: Boolean(data.handoff), directions: data.directions ?? null, plan: data.itinerary?.stops?.length ? data.itinerary.stops : null }]);
         if (data.itinerary) trackDurable(eventSlug, "replan_applied");
         if (fromCall) noteCallReply(data);
-        else if (data.mapView) displayAssistantMap(data.mapView);
         // In a call the proposal is answered on the call screen or by voice, so the call keeps listening.
         return { text: data.message, needsReview: Boolean(data.proposal) && !fromCall };
       }
@@ -1422,7 +1413,6 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
       draft: data.message,
       intent: data.intent,
       facts: data.facts ?? null,
-      ...(data.mapView ? { mapView: data.mapView } : {}),
       proposal: data.proposal ? { pending: true, note: "الاقتراح ظاهر للزائر وينتظر موافقته الصريحة في المكالمة" } : null,
       handoff: Boolean(data.handoff),
     };
@@ -2404,7 +2394,6 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
       const focus = Math.max(0, spokenFocus(cards.map((card) => card.name)));
       return cards.length === 2 ? { kind: "compare", cards: [cards[0], cards[1]], focus } : { kind: "cards", cards, focus };
     }
-    if (callStage.kind === "map") return { kind: "map", label: callStage.view.label };
     if (callStage.kind === "nav") {
       return {
         kind: "nav", targetName: airGuide?.destName ?? callRoute?.target.name ?? callStage.targetName,
@@ -2607,9 +2596,9 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
             <button type="button" aria-pressed="false" onClick={() => setShowPlaces(true)}>قائمة الأماكن</button>
           </div>
           {airGuide && <div className="guide-bar"><button type="button" className="yes" onClick={() => setGuideOpen(true)}><Icon name="compass" size={16}/> البوصلة · {Math.round(airGuide.remainingM)} م إلى {airGuide.destName}</button><button type="button" className="directions-link" onClick={stopGuide}>إنهاء التوجيه</button></div>}
-          {(selectedTab === "map" || mapVisited) && (map2dEnabled
-            ? <VenueGeoMap stops={it?.stops ?? []} eventSlug={eventSlug} focusId={mapFocus} path={mapPath} me={airGuide ? { x: airGuide.x, y: airGuide.y, target: airGuide.target, heading: airGuide.heading ?? null, accuracyM: airGuide.accuracyM ?? null } : null} crowd={liveCrowd} onNavigate={isPitch ? undefined : (placeId) => startAirGuide(undefined, placeId)} />
-            : <div className="map-card" aria-label="مناطق المسار"><strong>{it ? "مناطق مسارك" : "مناطق الفعالية"}</strong><div className="route-zone-list">{[...new Set(it?.stops.map((stop) => stop.zone) ?? eventCatalog?.zones.map((zone) => zone.id))].map((zoneId) => <span key={zoneId}>{eventCatalog?.zones.find((zone) => zone.id === zoneId)?.name ?? zoneId}</span>)}</div></div>)}
+          {it && (selectedTab === "map" || mapVisited) && (map2dEnabled
+            ? <VenueGeoMap stops={it.stops} eventSlug={eventSlug} focusId={mapFocus} path={mapPath} me={airGuide ? { x: airGuide.x, y: airGuide.y, target: airGuide.target, heading: airGuide.heading ?? null, accuracyM: airGuide.accuracyM ?? null } : null} crowd={liveCrowd} onNavigate={isPitch ? undefined : (placeId) => startAirGuide(undefined, placeId)} />
+            : <div className="map-card" aria-label="مناطق المسار"><strong>مناطق مسارك</strong><div className="route-zone-list">{[...new Set(it.stops.map((stop) => stop.zone))].map((zoneId) => <span key={zoneId}>{eventCatalog?.zones.find((zone) => zone.id === zoneId)?.name ?? zoneId}</span>)}</div></div>)}
           {headline && it && (
             <button type="button" className="map-stop" aria-label={`${headline.name}، اعرضها على الخريطة`} onClick={() => setMapFocus(headline.zone)}>
               <ActivityArt kind={activityKind(headline.act_id)} image={activityImage(headline.act_id)} />
@@ -2757,9 +2746,7 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
             state={voiceState} mode={voiceMode} working={callWorking} muted={voiceMuted} speakerMuted={speakerMuted}
             said={voiceState === "speaking" || callView.kind !== "base" ? saidLine : ""} heard={voiceTranscript} error={voiceError} stage={callView} startedAt={callStartedAt}
             meters={voiceMode === "realtime" ? () => realtimeCallRef.current?.meters() ?? { mic: null, voice: null } : null}
-            map={callStage.kind === "map"
-              ? <VenueGeoMap stops={it?.stops ?? []} eventSlug={eventSlug} focusId={callStage.view.focusId} crowd={liveCrowd} />
-              : callStage.kind === "nav"
+            map={callStage.kind === "nav"
               ? <VenueGeoMap stops={it?.stops ?? []} eventSlug={eventSlug} focusId={!mapPath ? callStage.targetId : null} path={mapPath}
                   me={airGuide ? { x: airGuide.x, y: airGuide.y, target: airGuide.target, heading: airGuide.heading ?? null, accuracyM: airGuide.accuracyM ?? null } : null} crowd={liveCrowd} />
               : null}

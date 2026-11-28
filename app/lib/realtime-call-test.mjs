@@ -1,24 +1,5 @@
 import assert from "node:assert/strict";
 import { createRealtimeController } from "./realtime-call.ts";
-import { namedMapTargets, readMapRequest, renderableMapTarget, uniqueMapTarget } from "./map-request.ts";
-
-for (const text of ["ورّني الخريطة", "ممكن تفتح الخريطة؟", "Can you show me the venue map?", "Where is the map?", "Show my route on the map"]) assert.deepEqual(readMapRequest(text), { kind: "venue" });
-assert.deepEqual(readMapRequest("Show it on the map"), { kind: "previous" });
-assert.deepEqual(readMapRequest("Show Africa on the map"), { kind: "named", query: "africa" });
-for (const text of ["Don't open the map", "دلني على أقرب حمام", "How do I use the map?"]) assert.equal(readMapRequest(text), null);
-const mapCatalog = {
-  locations: new Map([["west", { id: "west", label: "West washroom", aliases: ["washroom"] }], ["east", { id: "east", label: "East washroom", aliases: ["washroom"] }]]),
-  zones: new Map([["amazon", { id: "amazon", name: "Amazonia" }]]),
-  activities: new Map([["show", { id: "show", name: "عرض أمازونيا", name_en: "Amazonia Awakens", zone: "amazon" }]]),
-  routeGraphNodes: new Map([["missing-pin", { id: "missing-pin", label: "Path node", zone: "amazon" }]]),
-};
-assert.deepEqual(namedMapTargets("washroom", mapCatalog), ["west", "east"], "a shared alias stays ambiguous");
-assert.deepEqual(namedMapTargets("Amazonia Awakens", mapCatalog), ["show"]);
-assert.deepEqual(renderableMapTarget("show", mapCatalog), { focusId: "amazon", label: "عرض أمازونيا", zoneLabel: "Amazonia" });
-assert.equal(renderableMapTarget("missing-pin", mapCatalog)?.focusId, "amazon");
-assert.equal(renderableMapTarget("stale-id", mapCatalog), null);
-assert.equal(uniqueMapTarget(["west", "east"], mapCatalog), null);
-assert.deepEqual(uniqueMapTarget(["show", "amazon"], mapCatalog), { id: "amazon", focusId: "amazon", label: "Amazonia", zoneLabel: null });
 
 function harness(overrides = {}) {
   const sent = [];
@@ -45,57 +26,6 @@ function harness(overrides = {}) {
 }
 
 const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
-
-{
-  const h = harness();
-  h.controller.handle({ type: "input_audio_buffer.speech_started", item_id: "stale" });
-  h.controller.handle({ type: "response.created", response: { id: "old-response" } });
-  h.controller.handle({ type: "response.done", response: { id: "old-response", output: [
-    { type: "function_call", name: "respond_to_proposal", call_id: "stale-accept", arguments: '{"decision":"accept"}' },
-  ] } });
-  h.controller.handle({ type: "input_audio_buffer.speech_started", item_id: "latest" });
-  h.controller.handle({ type: "response.created", response: { id: "new-response" } });
-  await tick();
-  assert.deepEqual(h.calls, [], "superseded turns cannot accept a proposal");
-  assert.ok(!h.sent.some((event) => event.type === "response.create"), "stale tool results do not interrupt the new response");
-}
-
-{
-  const h = harness();
-  h.controller.handle({ type: "input_audio_buffer.speech_started", item_id: "map-turn" });
-  h.controller.handle({ type: "conversation.item.input_audio_transcription.completed", item_id: "map-turn", transcript: "ورّنيها على الخريطة" });
-  await tick();
-  assert.deepEqual(h.calls, [["ask", { request: "ورّنيها على الخريطة" }]], "the map opens without waiting for the voice model to call a tool");
-  h.controller.handle({ type: "response.done", response: { output: [
-    { type: "function_call", name: "ask_wanees_engine", call_id: "map-tool", arguments: '{"request":"دلني عليها"}' },
-    { type: "function_call", name: "respond_to_proposal", call_id: "unexpected-change", arguments: '{"decision":"accept"}' },
-  ] } });
-  await tick();
-  assert.equal(h.calls.length, 1, "the tool reuses the map result and does not change a plan");
-  h.controller.handle({ type: "input_audio_buffer.speech_started", item_id: "next-turn" });
-  h.controller.handle({ type: "conversation.item.input_audio_transcription.completed", item_id: "map-turn", transcript: "اعرض الخريطة" });
-  h.controller.handle({ type: "conversation.item.input_audio_transcription.completed", item_id: "next-turn", transcript: "وين المخرج؟" });
-  h.controller.handle({ type: "response.done", response: { output: [{ type: "function_call", name: "ask_wanees_engine", call_id: "next-tool", arguments: '{"request":"وين المخرج؟"}' }] } });
-  await tick();
-  assert.deepEqual(h.calls.at(-1), ["ask", { request: "وين المخرج؟" }], "old transcripts do not hijack a later turn");
-}
-
-{
-  const h = harness();
-  h.controller.handle({ type: "input_audio_buffer.speech_started", item_id: "delayed" });
-  h.controller.handle({ type: "response.created", response: { id: "before-transcription" } });
-  h.controller.handle({ type: "response.done", response: { id: "before-transcription", output: [
-    { type: "function_call", name: "ask_wanees_engine", call_id: "lookup", arguments: '{"request":"دلني عليها"}' },
-    { type: "function_call", name: "respond_to_proposal", call_id: "accept", arguments: '{"decision":"accept"}' },
-  ] } });
-  await tick();
-  assert.deepEqual(h.calls, [], "tools wait for the utterance even when the voice model finishes first");
-  h.controller.handle({ type: "conversation.item.input_audio_transcription.completed", item_id: "delayed", transcript: "اعرض الخريطة" });
-  await tick();
-  assert.deepEqual(h.calls, [["ask", { request: "اعرض الخريطة" }]]);
-  const blocked = h.sent.find((event) => event.item?.call_id === "accept");
-  assert.equal(JSON.parse(blocked.item.output).error, "map_request_is_read_only");
-}
 
 {
   const h = harness();

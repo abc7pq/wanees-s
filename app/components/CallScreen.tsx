@@ -23,7 +23,6 @@ export type CallStageView =
   | { kind: "compare"; cards: [CallCard, CallCard]; focus: number }
   | { kind: "plan"; stops: CallStop[]; focus: number; confirmed: boolean; busy: boolean }
   | { kind: "saved" }
-  | { kind: "map"; label: string | null }
   | { kind: "nav"; targetName: string; walkMin: number | null; remainingM: number | null; instruction: string | null; turnIcon: string | null; arrived: boolean; busy: boolean; canSimulate: boolean }
   | { kind: "edit"; stops: CallStop[]; busy: boolean };
 
@@ -236,8 +235,7 @@ export function CallScreen({ state, mode, working, muted, speakerMuted, said, he
       <p className="sr-only" role="status" aria-live="polite">{status}</p>
 
       <div className="vc-stage">
-        {(stage.kind === "nav" || stage.kind === "map") && <div className="vc-map">{map}</div>}
-        {stage.kind === "map" && <div className="vc-dest"><h2>خريطة الفعالية</h2>{stage.label && <small>{stage.label}</small>}</div>}
+        {stage.kind === "nav" && <div className="vc-map">{map}</div>}
 
         {hero && (
           <div className="vc-hero" data-mood={mood}>
@@ -333,7 +331,7 @@ export function CallScreen({ state, mode, working, muted, speakerMuted, said, he
       </div>
 
       <div className="vc-foot">
-        {!hero && active && stage.kind !== "saved" && stage.kind !== "nav" && stage.kind !== "map" && <VoiceWave state={state} muted={muted} meters={meters} levelTarget={root} />}
+        {!hero && active && stage.kind !== "saved" && stage.kind !== "nav" && <VoiceWave state={state} muted={muted} meters={meters} levelTarget={root} />}
         {active ? (
           <div className="vc-controls">
             <span className="vc-output">

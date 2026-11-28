@@ -4,7 +4,6 @@
 import type { VoiceCallState } from "./voice-call.ts";
 import { SPOKEN_IDENTITY_CORRECTION, spokenReplyLeaks } from "./agent-guardrails.ts";
 import { createAudioMeter, type AudioMeter } from "./audio-meter.ts";
-import { readMapRequest } from "./map-request.ts";
 
 export type RealtimeToolHandlers = {
   ask_wanees_engine: (args: { request: string }) => Promise<unknown>;
@@ -31,7 +30,6 @@ export type RealtimeControllerOptions = {
 };
 
 type FunctionCall = { type: "function_call"; name: string; call_id: string; arguments?: string };
-type SpeechTurn = { id: string | null; transcript: Promise<boolean>; resolve: (heard: boolean) => void; settled: boolean; map: Promise<unknown> | null };
 
 function parseArguments(raw: string | undefined) {
   try {
@@ -56,8 +54,6 @@ export function createRealtimeController(options: RealtimeControllerOptions) {
   let guardTripped = false;
   let correctionPending = false;
   let leakedItemId: string | null = null;
-  let speechTurn: SpeechTurn | null = null;
-  const responseTurns = new Map<string, SpeechTurn | null>();
   const flushNudge = () => {
     if (!started || responding || ended || endRequested || !pendingNudges.length) return;
     responding = true;
@@ -71,11 +67,9 @@ export function createRealtimeController(options: RealtimeControllerOptions) {
     options.onEnd();
   };
 
-  async function runTool(call: FunctionCall, readOnlyMap: Promise<unknown> | null) {
+  async function runTool(call: FunctionCall) {
     const args = parseArguments(call.arguments);
     try {
-      // A recognized map turn is read-only. Reuse the literal request, not the model's paraphrase.
-      if (readOnlyMap) return call.name === "ask_wanees_engine" ? await readOnlyMap : { error: "map_request_is_read_only" };
       if (call.name === "ask_wanees_engine") {
         const request = typeof args.request === "string" ? args.request.trim().slice(0, 500) : "";
         if (!request) return { error: "empty_request" };
@@ -108,29 +102,17 @@ export function createRealtimeController(options: RealtimeControllerOptions) {
     }
   }
 
-  async function handleFunctionCalls(calls: FunctionCall[], turn: SpeechTurn | null) {
+  async function handleFunctionCalls(calls: FunctionCall[]) {
     options.onState("thinking");
-    let heard = true;
-    if (turn) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try { heard = await Promise.race([turn.transcript, new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 2000); })]); }
-      finally { clearTimeout(timer); }
-    }
-    if (ended) return;
-    const readOnlyMap = turn?.map ?? null;
     for (const call of calls) {
-      const output = turn && turn !== speechTurn ? { error: "superseded_turn" }
-        : !heard ? { error: "unclear_utterance", note: "لم يصل كلام واضح. لا تنفّذ أي تغيير؛ اطلب من الزائر يعيد طلبه." }
-        : await runTool(call, readOnlyMap);
+      const output = await runTool(call);
       if (ended) return;
       options.send({ type: "conversation.item.create", item: { type: "function_call_output", call_id: call.call_id, output: JSON.stringify(output ?? null) } });
     }
-    if (turn && turn !== speechTurn) return;
     if (endRequested) {
       endTimer = setTimeout(finish, speaking ? 8_000 : options.endGraceMs ?? 1_500);
       return;
     }
-    if (responding) return;
     responding = true;
     options.send({ type: "response.create" });
   }
@@ -139,12 +121,6 @@ export function createRealtimeController(options: RealtimeControllerOptions) {
     if (ended || !event || typeof event.type !== "string") return;
     switch (event.type) {
       case "input_audio_buffer.speech_started":
-        speechTurn?.resolve(false);
-        {
-          let resolve!: SpeechTurn["resolve"];
-          const transcript = new Promise<boolean>((complete) => { resolve = complete; });
-          speechTurn = { id: typeof event.item_id === "string" ? event.item_id : null, transcript, resolve, settled: false, map: null };
-        }
         options.onState("listening");
         break;
       case "input_audio_buffer.speech_stopped":
@@ -152,31 +128,13 @@ export function createRealtimeController(options: RealtimeControllerOptions) {
         break;
       case "conversation.item.input_audio_transcription.completed": {
         const text = String(event.transcript ?? "").trim().slice(0, 500);
-        const turn = speechTurn;
-        if (turn?.id && event.item_id && turn.id !== event.item_id) break;
-        if (turn?.settled) break;
         if (text) {
           options.onHeard(text);
           options.onTurn?.({ role: "visitor", text });
-          if (turn && readMapRequest(text)) {
-            turn.map = Promise.resolve().then(() => options.tools.ask_wanees_engine({ request: text })).catch(() => ({
-              error: "tool_failed", note: "تعذر فتح الخريطة. لا تقل إنها فُتحت؛ اطلب منه المحاولة أو فتح تبويب الخريطة.",
-            }));
-          }
-        }
-        if (turn) { turn.settled = true; turn.resolve(Boolean(text)); }
-        break;
-      }
-      case "conversation.item.input_audio_transcription.failed": {
-        const turn = speechTurn;
-        if (turn && (!turn.id || !event.item_id || turn.id === event.item_id)) {
-          turn.settled = true;
-          turn.resolve(false);
         }
         break;
       }
       case "response.created":
-        if (typeof event.response?.id === "string") responseTurns.set(event.response.id, speechTurn);
         responding = true;
         replyText = "";
         guardTripped = false;
@@ -223,9 +181,6 @@ export function createRealtimeController(options: RealtimeControllerOptions) {
         break;
       case "response.done": {
         responding = false;
-        const responseId = typeof event.response?.id === "string" ? event.response.id : "";
-        const turn = responseTurns.has(responseId) ? responseTurns.get(responseId) ?? null : speechTurn;
-        responseTurns.delete(responseId);
         if (correctionPending) {
           // Tool calls from a cut response are dropped: the visitor never heard what led to them.
           correctionPending = false;
@@ -237,7 +192,7 @@ export function createRealtimeController(options: RealtimeControllerOptions) {
         }
         const output = Array.isArray(event.response?.output) ? event.response.output : [];
         const calls = output.filter((item: any) => item?.type === "function_call" && typeof item.call_id === "string") as FunctionCall[];
-        if (calls.length) void handleFunctionCalls(calls, turn);
+        if (calls.length) void handleFunctionCalls(calls);
         else {
           if (!speaking && !endRequested) options.onState("listening");
           flushNudge();

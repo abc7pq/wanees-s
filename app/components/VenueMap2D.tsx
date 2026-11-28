@@ -50,7 +50,6 @@ export function VenueMap2D({ stops, eventSlug, focusId, path }: { stops: Stop[];
   const points = routeZones.map((zone) => zones.find((item) => item.id === zone)).filter(Boolean) as ZoneXY[];
   const nodeById = new Map((routeGraph?.nodes ?? []).map((node) => [node.id, node]));
   const focusedLocation = locations.find((location) => location.id === focusId);
-  const focusedZone = !focusedLocation ? zones.find((zone) => zone.id === focusId) : undefined;
 
   return (
     <div className="map-card" aria-label="خريطة مسار الزيارة">
@@ -71,12 +70,11 @@ export function VenueMap2D({ stops, eventSlug, focusId, path }: { stops: Stop[];
         )}
         {zones.map((zone) => {
           const onRoute = routeZones.includes(zone.id);
-          const focused = zone === focusedZone;
           const lines = zoneLines(zone.name);
           const y0 = zone.y + 8 - (lines.length - 1) * 11;
           return (
             <g key={zone.id}>
-              <circle cx={zone.x} cy={zone.y} r={focused ? 51 : onRoute ? 46 : 36} fill={focused ? "#fff2dc" : onRoute ? "rgba(142,43,255,0.12)" : "#f5f3fe"} stroke={focused ? "#ff8c00" : onRoute ? "#8e2bff" : "rgba(142,43,255,0.20)"} strokeWidth={focused ? 7 : onRoute ? 5 : 2} />
+              <circle cx={zone.x} cy={zone.y} r={onRoute ? 46 : 36} fill={onRoute ? "rgba(142,43,255,0.12)" : "#f5f3fe"} stroke={onRoute ? "#8e2bff" : "rgba(142,43,255,0.20)"} strokeWidth={onRoute ? 5 : 2} />
               <text x={zone.x} y={y0} textAnchor="middle" fontSize={onRoute ? 22 : 19} fill={onRoute ? "#2d1b4f" : "#6b6a86"}>{lines.map((line, index) => <tspan key={index} x={zone.x} dy={index === 0 ? 0 : 21}>{line}</tspan>)}</text>
             </g>
           );
@@ -94,7 +92,6 @@ export function VenueMap2D({ stops, eventSlug, focusId, path }: { stops: Stop[];
         {focusedLocation && <text x={focusedLocation.x} y={focusedLocation.y + 52} textAnchor="middle" fontSize="16" fill="#8e2bff">موقع مختار</text>}
       </svg>
       {focusedLocation && <p className="map-focus-note">{focusedLocation.label}{showAccessibility && (focusedLocation.accessible ? " · مناسب للوصول" : " · قد يحتاج مسارًا خاصًا")}</p>}
-      {focusedZone && <p className="map-focus-note">{focusedZone.name} · المنطقة المختارة</p>}
     </div>
   );
 }

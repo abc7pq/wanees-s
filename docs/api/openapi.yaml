@@ -2888,16 +2888,6 @@ components:
         facts:
           type: object
           description: Only present for `channel = call`.
-        mapView:
-          type: object
-          description: Read-only command to display the venue map. Null focus means the venue overview, not a guessed destination.
-          required: [focusId, label]
-          additionalProperties: false
-          properties:
-            focusId:
-              type: [string, 'null']
-            label:
-              type: [string, 'null']
         intent:
           type: string
           enum: [build, search, location, status, crowd, explain, help, shorten, remove, swap, add, chat, faq, profile, schedule, alternatives, rest, unknown]

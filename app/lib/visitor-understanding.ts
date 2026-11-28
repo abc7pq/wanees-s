@@ -204,90 +204,28 @@ function detectLikes(message: string, party: PartyType | null) {
 }
 
 // ————— Budget, time, mood, mobility —————
-const QUESTION_WORD = "(?:و?هل|و?كم|وش|ايش|متي|وين|كيف|معقول|بكم|is|are|was|does|do|did|how|what|when|where|which)";
-const FACT_QUESTION = new RegExp(`^(?:(?:but|and|بس|لكن) )?${QUESTION_WORD} `);
-const QUESTION_JOIN = new RegExp(` (?:but|and|بس|لكن) (?=${QUESTION_WORD} )`);
-const VISIT_WORD = / (?:جوله|جولتنا|رحله|زياره|زيارتنا|مسار|مساري|مسارنا|خطه|plan|visit|itinerary) /;
-const CURRENCY = "(?:ريال(?:ات)?|ر س|sar|riyals?)";
-const LOOSE_MONEY_GROUP = /\d+(?:\s*[,٬،]\s*\d+)+(?=\s*(?:ريال|ر[ .]?س|sar\b|riyals?\b))/gi;
-const STRICT_GROUP = /^\d{1,3}(?:,\d{3})+$|^\d{1,3}(?:٬\d{3})+$/;
-
-function visitClauses(message: string) {
-  return western(message)
-    // Protect numeric tokens before splitting on punctuation. Reject a malformed token whole.
-    .replace(LOOSE_MONEY_GROUP, (token) => STRICT_GROUP.test(token) ? token.replace(/[,٬]/g, "") : "~")
-    .replace(/\d+(?:[.,٬٫]+\d+)+/g, (token) => {
-      if (STRICT_GROUP.test(token)) return token.replace(/[,٬]/g, "");
-      return /^\d+[.٫]\d{1,2}$/.test(token) ? token.replace(/[.٫]/, "~") : "~";
-    })
-    .split(/[،,؛;.!؟?\n]/).flatMap((clause) => norm(clause).split(QUESTION_JOIN)).filter(Boolean);
-}
-
-function detectBudget(clauses: readonly string[]): { sar: number | null; level: BudgetLevel | null } {
-  // Currency mentions describe prices as often as budgets. Use explicit budget, possession, or
-  // a spending limit associated with a whole visit: «نبي جولة تحت ٢٠٠ ريال».
-  const explicit = /(?:^| )(?:و?(?:ميزانيتي|ميزانيتنا|ميزانيه)|budget)(?: (?:is|of|هي|حوالي|حول|حدود))?(?: *: *| +)(\d{1,6})(?= |$)/gu;
-  const cash = new RegExp(`(?:^| )(?:و?(?:معي|معاي|عندي|عندنا|معنا)(?: بس| فقط)?|(?:i|we) (?:only )?have(?: only)?) (\\d{1,6}) ${CURRENCY}(?= |$)`, "g");
-  const cap = new RegExp(`(?:^| )(?:بحدود|تحت|اقل من|علي الاكثر|under|up to|max) (\\d{1,6}) ${CURRENCY}(?= |$)`, "g");
-  const statements = clauses.filter((clause) => !FACT_QUESTION.test(clause));
-  for (const clause of statements.toReversed()) {
-    const amounts = [...clause.matchAll(explicit), ...clause.matchAll(cash), ...(has(clause, VISIT_WORD) ? clause.matchAll(cap) : [])]
-      .filter((match) => Number(match[1]) <= 100_000 && !/^ (?:ساعه|ساعات|دقيقه|دقايق|دقائق|hours?|minutes?)(?: |$)/.test(clause.slice((match.index ?? 0) + match[0].length)))
-      .sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
-    const amount = amounts.at(-1);
-    if (amount) return { sar: Number(amount[1]), level: null };
+function detectBudget(text: string): { sar: number | null; level: BudgetLevel | null } {
+  const amount = text.match(/(?:ميزانيتي|ميزانيتنا|ميزانيه|ميزانيه|معي|معاي|عندي|عندنا|حدود|budget(?: is| of)?|up to|under|max)\s*(\d{2,6})\s*(?:ريال|ر س|sar|riyals?)?/)
+    ?? text.match(/(\d{2,6})\s*(?:ريال|ر س|sar|riyals?)/);
+  if (amount && !/ساع|دقي|hour|min/.test(text.slice((amount.index ?? 0) + amount[0].length, (amount.index ?? 0) + amount[0].length + 8))) {
+    return { sar: Number(amount[1]), level: null };
   }
-  const text = statements.join(" ");
   if (has(text, / (رخيص|رخيصه|ارخص|على قد الحال|على القد|ميزانيه محدوده|ميزانيتي محدوده|ما معي كثير|توفير|cheap|budget friendly|affordable|low budget|not expensive) /)) return { sar: null, level: "low" };
   if (has(text, / (السعر مو مشكله|الفلوس مو مشكله|ما يهمني السعر|ما تهمني الفلوس|فخم|vip|money is no object|price doesn't matter|premium|luxury) /)) return { sar: null, level: "high" };
   return { sar: null, level: null };
 }
 
-const HOUR_WORDS = Object.keys(NUMBER_WORDS).join("|");
-const HOUR_UNIT = "(?:ساعات|ساعه|hours?|hrs?)";
-const MINUTE_UNIT = "(?:دقيقه|دقايق|دقائق|minutes?|mins?)";
-const NUMERIC_DURATION = `(?:(?:\\d{1,3}(?:~\\d{1,2})?|${HOUR_WORDS}) *${HOUR_UNIT}|\\d{1,3} *${MINUTE_UNIT})`;
-const SPOKEN_DURATION = "(?:ساعتين(?: *و *نص)?|(?:ربع|نص) ساعه|ساعه(?: *و *نص| وحده)?|two and a half hours|an hour and a half|half an hour|an hour|one hour)";
-const DURATION = `(${SPOKEN_DURATION}|${NUMERIC_DURATION})`;
-const VISIT_TIME = new RegExp(`(?:^| )(?:و?(?:عندي|عندنا|معي|معنا|باقي لنا|باقي لي)(?: بس| فقط)?|(?:i|we) (?:only )?have(?: only)?|(?:i|we) (?:can|will|want to) stay(?: for)?|(?:ابي|نبي|ابغى|ابغي|نبغي) (?:جوله|زياره|مسار)) +${DURATION}(?= |$)`, "g");
-const PLANNED_TIME = new RegExp(`(?:^| )(?:لمده |ل|for )${DURATION}(?= |$)`, "g");
-const VISIT_TIME_REQUEST = new RegExp(`^what can (?:i|we) do in ${DURATION}(?= |$)`);
-const BARE_DURATION = new RegExp(`^(?:only )?${DURATION}(?: بس| فقط| only| left)?$`);
-const HOURS = new RegExp(`^(.+?) *${HOUR_UNIT}$`);
-const MINUTES = new RegExp(`^(\\d{1,3}) *${MINUTE_UNIT}$`);
-
-function durationMinutes(value: string): number {
-  if (/^ساعتين/.test(value)) return value === "ساعتين" ? 120 : 150;
-  if (/^ربع/.test(value)) return 15;
-  if (/^(?:نص|half an hour)/.test(value)) return 30;
-  if (/^ساعه(?: وحده)?$|^(?:an|one) hour$/.test(value)) return 60;
-  if (/^ساعه|^an hour and a half/.test(value)) return 90;
-  if (value === "two and a half hours") return 150;
-  const hours = HOURS.exec(value)?.[1]?.trim();
-  if (hours) return Math.round((NUMBER_WORDS[hours] ?? Number(hours.replace("~", "."))) * 60);
-  return Number(MINUTES.exec(value)?.[1]);
-}
-
-const UNTIL_CLOSING = /(?:لين يسكرون|لين يقفلون|لين الاغلاق|لين نهايه اليوم|طول الليل|الليل كله|until closing|till closing|all night)/;
-
-function detectTime(clauses: readonly string[]): { minutes: number | null; untilClosing: boolean } {
-  // A question about an activity or the next few hours isn't a change to the visitor's time limit.
-  for (const clause of clauses.toReversed()) {
-    const statement = !FACT_QUESTION.test(clause);
-    const direct = statement ? [...clause.matchAll(VISIT_TIME)] : [];
-    const visitRequest = statement && has(clause, PLAN_REQUEST);
-    const planned = visitRequest ? [...clause.matchAll(PLANNED_TIME)] : [];
-    const bare = clauses.length === 1 && statement ? BARE_DURATION.exec(clause) : null;
-    const request = VISIT_TIME_REQUEST.exec(clause);
-    for (const match of [...(direct.length ? direct : planned), ...(bare ? [bare] : []), ...(request ? [request] : [])].reverse()) {
-      const minutes = durationMinutes(match[1]);
-      if (minutes >= 15 && minutes <= 720) return { minutes, untilClosing: false };
-    }
-    const closing = UNTIL_CLOSING.exec(clause)?.[0];
-    if (closing && statement && (closing === clause || visitRequest || /^(?:i|we) (?:can stay|will stay|want to stay) |^(?:بنبقي|نبقي|بنقعد|نقعد|بنجلس|نجلس) /.test(clause))) {
-      return { minutes: null, untilClosing: true };
-    }
-  }
+function detectTime(text: string): { minutes: number | null; untilClosing: boolean } {
+  if (has(text, / (لين يسكرون|لين يقفلون|لين الاغلاق|لين نهايه اليوم|طول الليل|الليل كله|until closing|till closing|all night) /)) return { minutes: null, untilClosing: true };
+  if (has(text, / (نص ساعه|half an hour|30 minutes|30 mins) /)) return { minutes: 30, untilClosing: false };
+  if (has(text, / (ساعه ونص|ساعه و نص|an hour and a half|1\.5 hours|90 minutes) /)) return { minutes: 90, untilClosing: false };
+  if (has(text, / (ساعتين ونص|ساعتين و نص|two and a half hours|2\.5 hours) /)) return { minutes: 150, untilClosing: false };
+  if (has(text, / (ساعتين|two hours|2 hours|2 hrs) /)) return { minutes: 120, untilClosing: false };
+  const hours = text.match(/(\d{1,2}(?:\.\d)?)\s*(?:ساعات|ساعه|hours?|hrs?)/);
+  if (hours) return { minutes: Math.min(720, Math.max(30, Math.round(Number(hours[1]) * 60))), untilClosing: false };
+  if (has(text, / (ساعه|ساعه وحده|ساعه بس|an hour|one hour|1 hour) /)) return { minutes: 60, untilClosing: false };
+  const minutes = text.match(/(\d{2,3})\s*(?:دقيقه|دقايق|دقائق|minutes?|mins?)/);
+  if (minutes && Number(minutes[1]) >= 15) return { minutes: Math.min(720, Number(minutes[1])), untilClosing: false };
   return { minutes: null, untilClosing: false };
 }
 
@@ -323,13 +261,12 @@ export function understandMessage(message: string, previousLanguage: ReplyLangua
   const partySize = detectPartySize(text);
   const childAges = detectChildAges(text, partySize);
   const { likes, avoidTags, unmatched } = detectLikes(message, party);
-  const clauses = visitClauses(message);
-  const budget = detectBudget(clauses);
-  const time = detectTime(clauses);
+  const budget = detectBudget(text);
+  const time = detectTime(text);
   const mood = detectMood(text);
   const mobility = detectMobility(text);
   const hasChildren = party === "family" && (childAges.length > 0 || has(text, CHILDREN) || has(text, SON) || has(text, DAUGHTER) || has(text, / (طفل|طفله|بزر|kid|kids|baby|toddler) /));
-  const told = Boolean(party || partySize || childAges.length || likes.length || unmatched.length || budget.sar != null || budget.level || time.minutes || time.untilClosing || mood || mobility);
+  const told = Boolean(party || partySize || childAges.length || likes.length || unmatched.length || budget.sar || budget.level || time.minutes || time.untilClosing || mood || mobility);
   return {
     party: party ?? (childAges.length ? "family" : null),
     partySize: partySize != null && partySize >= 1 && partySize <= 30 ? partySize : null,
@@ -381,9 +318,8 @@ export function mergeModelUnderstanding(message: string, base: Understanding, mo
     likes: [...likes.values()].slice(0, 20),
     unmatched: [...new Set([...base.unmatched, ...extra.unmatched.filter(said)])].slice(0, 5),
     avoidTags: [...new Set([...base.avoidTags, ...extra.avoidTags.filter((tag) => isKnownTag(tag) && tagsInText(message).includes(tag))])],
-    // A model matching a number in a price or schedule question doesn't make it a visit constraint.
-    budgetSar: base.budgetSar,
-    availableMinutes: base.availableMinutes,
+    budgetSar: base.budgetSar ?? (extra.budgetSar != null && said(String(extra.budgetSar)) ? extra.budgetSar : null),
+    availableMinutes: base.availableMinutes ?? extra.availableMinutes,
     mood: base.mood ?? extra.mood,
     mobility: base.mobility ?? extra.mobility,
   };
