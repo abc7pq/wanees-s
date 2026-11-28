@@ -87,6 +87,11 @@ for (const [message, minutes] of [
   ["Is the tour for 2 hours?", null], ["We have 2 hours. Does the tour run until closing?", 120],
   ["We have only 20 minutes", 20], ["عندي بس ساعتين", 120],
 ]) assert.equal(understandMessage(message).availableMinutes, minutes, message);
+for (const [message, minutes] of [
+  ["We can stay 45 minutes", 45], ["نبي جولة 3 ساعات", 180], ["Only 45 minutes", 45],
+  ["We have 2 hours but do we have 30 minutes before the show?", 120],
+  ["Do we have 30 minutes before the show?", null],
+]) assert.equal(understandMessage(message).availableMinutes, minutes, message);
 assert.equal(understandMessage("Does the tour run until closing?").untilClosing, false);
 assert.equal(understandMessage("نبي جولة لين يسكرون").untilClosing, true);
 for (const message of ["We have 2 hours, but is the tour for 45 minutes?", "We have 2 hours, but does the tour run until closing?", "What can we do in 2 hours?"]) {

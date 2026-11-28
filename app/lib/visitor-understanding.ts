@@ -249,10 +249,10 @@ const MINUTE_UNIT = "(?:دقيقه|دقايق|دقائق|minutes?|mins?)";
 const NUMERIC_DURATION = `(?:(?:\\d{1,3}(?:~\\d{1,2})?|${HOUR_WORDS}) *${HOUR_UNIT}|\\d{1,3} *${MINUTE_UNIT})`;
 const SPOKEN_DURATION = "(?:ساعتين(?: *و *نص)?|(?:ربع|نص) ساعه|ساعه(?: *و *نص| وحده)?|two and a half hours|an hour and a half|half an hour|an hour|one hour)";
 const DURATION = `(${SPOKEN_DURATION}|${NUMERIC_DURATION})`;
-const VISIT_TIME = new RegExp(`(?:^| )(?:و?(?:عندي|عندنا|معي|معنا|باقي لنا|باقي لي)(?: بس| فقط)?|(?:i|we) (?:only )?have(?: only)?) +${DURATION}(?= |$)`, "g");
+const VISIT_TIME = new RegExp(`(?:^| )(?:و?(?:عندي|عندنا|معي|معنا|باقي لنا|باقي لي)(?: بس| فقط)?|(?:i|we) (?:only )?have(?: only)?|(?:i|we) (?:can|will|want to) stay(?: for)?|(?:ابي|نبي|ابغى|ابغي|نبغي) (?:جوله|زياره|مسار)) +${DURATION}(?= |$)`, "g");
 const PLANNED_TIME = new RegExp(`(?:^| )(?:لمده |ل|for )${DURATION}(?= |$)`, "g");
 const VISIT_TIME_REQUEST = new RegExp(`^what can (?:i|we) do in ${DURATION}(?= |$)`);
-const BARE_DURATION = new RegExp(`^${DURATION}(?: بس| فقط| only| left)?$`);
+const BARE_DURATION = new RegExp(`^(?:only )?${DURATION}(?: بس| فقط| only| left)?$`);
 const HOURS = new RegExp(`^(.+?) *${HOUR_UNIT}$`);
 const MINUTES = new RegExp(`^(\\d{1,3}) *${MINUTE_UNIT}$`);
 
@@ -273,8 +273,8 @@ const UNTIL_CLOSING = /(?:لين يسكرون|لين يقفلون|لين الا�
 function detectTime(clauses: readonly string[]): { minutes: number | null; untilClosing: boolean } {
   // A question about an activity or the next few hours isn't a change to the visitor's time limit.
   for (const clause of clauses.toReversed()) {
-    const direct = [...clause.matchAll(VISIT_TIME)];
     const statement = !FACT_QUESTION.test(clause);
+    const direct = statement ? [...clause.matchAll(VISIT_TIME)] : [];
     const visitRequest = statement && has(clause, PLAN_REQUEST);
     const planned = visitRequest ? [...clause.matchAll(PLANNED_TIME)] : [];
     const bare = clauses.length === 1 && statement ? BARE_DURATION.exec(clause) : null;

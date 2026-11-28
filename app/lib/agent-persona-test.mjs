@@ -55,6 +55,7 @@ for (const channel of ["text", "voice", "call"]) {
 assert.doesNotMatch(personaInstructions("call"), /ثلاثة أسئلة قبل أول مسار/, "the call no longer allows a chain of opening questions");
 assert.match(personaInstructions("call"), /لا تسأل سؤالًا ثانيًا قبل أول مسار إلا إذا جوابه يمس السلامة أو حد العمر/, "one opening question at most");
 assert.match(personaInstructions("call"), /والشاشة تعرض الخريطة والمحطات مع كلامك/, "the call explains while the screen shows");
+assert.match(personaInstructions("call"), /افتح الخريطة[\s\S]*ask_wanees_engine[\s\S]*mapView/, "map commands require the engine result, not a verbal promise");
 for (const channel of ["text", "voice", "call"]) assert.match(personaInstructions(channel), /صوتك وشخصيتك أنثوية سعودية/, `${channel}: the female Saudi persona`);
 assert.match(personaInstructions("call"), /استدعِ confirm_plan، وبعد ما ترجع saved:true/, "the plan is confirmed aloud only after the system verified it");
 for (const rule of ["# الأداء الصوتي", "لا تكرري نفس عبارة الانتظار", "بنبرة هادئة ومطمئنة وواضحة"]) assert.ok(personaInstructions("call").includes(rule), `call voice rule: ${rule}`);

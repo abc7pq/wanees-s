@@ -1,3 +1,5 @@
+import type { Prisma } from "@prisma/client";
+
 export const ASSISTANT_CONTEXT_TTL_MS = 24 * 60 * 60 * 1000;
 
 export type PendingStopChange = {
@@ -16,6 +18,8 @@ export type AssistantContext = {
   lastSearchIds: string[];
   lastLocationIds: string[];
   lastSuggestedActivityId?: string;
+  /** Recent catalog destinations. Multiple matches require clarification, not a guessed pin. */
+  mapTargetIds?: string[];
   pendingStopChange?: PendingStopChange;
   /** «انا عند جناح افريقيا»: the zone the visitor said they are in, trusted for 20 minutes (audit 3.1). */
   spokenPosition?: { zone: string; at: string };
@@ -71,6 +75,7 @@ export function readAssistantContext(value: unknown, expiresAt: Date | null | un
     lastSearchIds: stringArray(raw.lastSearchIds),
     lastLocationIds: stringArray(raw.lastLocationIds),
     lastSuggestedActivityId: typeof raw.lastSuggestedActivityId === "string" ? raw.lastSuggestedActivityId : undefined,
+    mapTargetIds: stringArray(raw.mapTargetIds).filter((id) => id.length <= 120),
     pendingStopChange: readPendingStopChange(raw.pendingStopChange),
     spokenPosition: readSpokenPosition(raw.spokenPosition),
     stopFeedback: readStopFeedback(raw.stopFeedback),
@@ -81,7 +86,7 @@ export function readAssistantContext(value: unknown, expiresAt: Date | null | un
 
 export function mergeAssistantContext(
   current: AssistantContext | null,
-  patch: Partial<Pick<AssistantContext, "lastSearchIds" | "lastLocationIds" | "lastSuggestedActivityId" | "stopFeedback" | "callCount">>
+  patch: Partial<Pick<AssistantContext, "lastSearchIds" | "lastLocationIds" | "lastSuggestedActivityId" | "mapTargetIds" | "stopFeedback" | "callCount">>
     & { pendingStopChange?: PendingStopChange | null; spokenPosition?: AssistantContext["spokenPosition"] | null },
   now = new Date(),
 ) {
@@ -90,6 +95,7 @@ export function mergeAssistantContext(
     lastSearchIds: patch.lastSearchIds ? [...new Set(patch.lastSearchIds)].slice(0, 8) : current?.lastSearchIds ?? [],
     lastLocationIds: patch.lastLocationIds ? [...new Set(patch.lastLocationIds)].slice(0, 8) : current?.lastLocationIds ?? [],
     lastSuggestedActivityId: patch.lastSuggestedActivityId ?? current?.lastSuggestedActivityId,
+    mapTargetIds: patch.mapTargetIds ? [...new Set(patch.mapTargetIds)].slice(0, 8) : current?.mapTargetIds,
     pendingStopChange: patch.pendingStopChange === undefined ? current?.pendingStopChange : patch.pendingStopChange ?? undefined,
     spokenPosition: patch.spokenPosition === undefined ? current?.spokenPosition : patch.spokenPosition ?? undefined,
     stopFeedback: patch.stopFeedback ? readStopFeedback(patch.stopFeedback) : current?.stopFeedback ?? [],
@@ -101,6 +107,16 @@ export function mergeAssistantContext(
 
 export function contextExpiresAt(now = new Date()) {
   return new Date(now.getTime() + ASSISTANT_CONTEXT_TTL_MS);
+}
+
+/** Must be read and applied inside the same transaction; never overwrite context from the request snapshot. */
+export async function mapTargetContextUpdate(tx: Prisma.TransactionClient, sessionId: string, targetId: string, now = new Date()) {
+  const [latest] = await tx.$queryRaw<Array<{ assistantContext: unknown; assistantContextExpiresAt: Date | null }>>`
+    SELECT "assistantContext", "assistantContextExpiresAt"
+    FROM "VisitorSession" WHERE id = ${sessionId} FOR NO KEY UPDATE
+  `;
+  const context = readAssistantContext(latest?.assistantContext, latest?.assistantContextExpiresAt, now);
+  return { assistantContext: mergeAssistantContext(context, { mapTargetIds: [targetId] }, now), assistantContextExpiresAt: contextExpiresAt(now) };
 }
 
 export function contextActivityCandidates(context: AssistantContext | null, availableIds: Set<string>) {
