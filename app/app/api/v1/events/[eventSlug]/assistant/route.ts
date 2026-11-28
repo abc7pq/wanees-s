@@ -37,7 +37,7 @@ import { buildVisitorBrief, clockText, compactSources, minutesText } from "@/lib
 import { stationsCount } from "@/lib/ar-count";
 import { actionToVisitorMessage, buildAssistantSurface, validateA2uiMessages } from "@/lib/a2ui";
 import { getChatHistory, rememberChatTurn } from "@/lib/chat-history";
-import { contextExpiresAt, mergeAssistantContext, readAssistantContext, type AssistantContext } from "@/lib/assistant-context";
+import { contextExpiresAt, mapTargetContextUpdate, mergeAssistantContext, readAssistantContext, type AssistantContext } from "@/lib/assistant-context";
 import { getEventClock } from "@/lib/event-clock";
 import { getVisitorToken, resolveVisitorSession } from "@/lib/visitor-auth";
 import { resolveVisitWindow, visitNowMinute } from "@/lib/visitor-profile";
@@ -56,6 +56,7 @@ import { fitReasons } from "@wanees/engine/matching";
 import { originPhrase, resolvePosition, spokenPositionValid } from "@/lib/visitor-position";
 import { kioskPosition } from "@/lib/kiosk";
 import { linkGrantState } from "@/lib/visitor-link";
+import { namedMapTargets, readMapRequest, uniqueMapTarget, type MapView } from "@/lib/map-request";
 
 export const dynamic = "force-dynamic";
 
@@ -211,6 +212,7 @@ export async function POST(request: Request, context: Context) {
     : null);
   if (!visitorMessage) return jsonError("A2UI_ACTION_UNSUPPORTED", "هذا الإجراء يُنفّذ في التطبيق نفسه أو يشير لنشاط غير موجود.", 400);
   const channel = parsed.data.channel ?? "text";
+  const mapRequest = parsed.data.message && !isLostChild(visitorMessage) && !guardrailTopic(visitorMessage) ? readMapRequest(visitorMessage) : null;
   const history = getChatHistory(session.id);
   const previousAssistantTurn = [...history].reverse().find((turn) => turn.role === "assistant")?.text;
   // «اعتمده» typed in the chat: a proposal is accepted only from its card (the replan route checks it
@@ -224,6 +226,7 @@ export async function POST(request: Request, context: Context) {
     : null;
   let decision: Awaited<ReturnType<typeof decide>> = typedProposalDecision
     ? { intent: "chat", tool: null, confidence: "high", needsClarification: false }
+    : mapRequest ? { intent: "location", tool: "find_location", confidence: "high", needsClarification: false }
     : await decide(visitorMessage, site, currentPlan, profile, nowMin, storedContext, activePendingChange, previousAssistantTurn);
 
   // ————— Audit 1.1/1.2/1.7: understand the visitor from their own words, on every message —————
@@ -236,7 +239,7 @@ export async function POST(request: Request, context: Context) {
   const language: ReplyLanguage = parsed.data.language ?? (isTypedMessage ? understood.language : storedLanguage ?? "ar");
   const english = language !== "ar";
   // Place categories (audit 1.5): «ابي مطعم», «انا عند جناح افريقيا، دلني على المطاعم».
-  const originSplit = isTypedMessage ? splitOriginTarget(visitorMessage) : null;
+  const originSplit = isTypedMessage && !mapRequest ? splitOriginTarget(visitorMessage) : null;
   // A kiosk never moves: its own node is the origin, whatever is said or sent (audit 5.2).
   const atKiosk = kioskPosition(session);
   const spokenOriginZone = originSplit && !atKiosk ? zoneFromText(site, originSplit.originText) : null;
@@ -326,7 +329,7 @@ export async function POST(request: Request, context: Context) {
   const applied = conversational ? applyUnderstanding(session.preferences, understood, Math.max(0, closingMinute - clock.nowMinute)) : null;
   const learned = applied?.changed ?? [];
   const preferencesNow = applied ? { ...session.preferences, ...applied.preferences } : session.preferences;
-  if (learned.length || (isTypedMessage && language !== storedLanguage)) {
+  if (!mapRequest && (learned.length || (isTypedMessage && language !== storedLanguage))) {
     const data = applied
       ? {
         companions: applied.preferences.companions, partySize: applied.preferences.partySize, youngestChildAge: applied.preferences.youngestChildAge,
@@ -350,15 +353,15 @@ export async function POST(request: Request, context: Context) {
     ? conversationPlanIntent({ intent: decision.intent, understood, changed: learned, hasPlan: Boolean(latest), categoryRequest: Boolean(category) })
     : null;
   if (planIntent) decision = { ...decision, intent: planIntent, tool: planIntent === "build" ? "build_itinerary" : "update_visit_details", needsClarification: false };
-  if (resting) decision = { ...decision, intent: "rest", tool: null, needsClarification: false };
-  else if (category) decision = { ...decision, intent: ["food", "shopping", "shows"].includes(category) && !/وين|اين|اقرب|قريب|دلني|where|nearest|closest|near/i.test(visitorMessage) ? "search" : "location", needsClarification: false };
+  if (!mapRequest && resting) decision = { ...decision, intent: "rest", tool: null, needsClarification: false };
+  else if (!mapRequest && category) decision = { ...decision, intent: ["food", "shopping", "shows"].includes(category) && !/وين|اين|اقرب|قريب|دلني|where|nearest|closest|near/i.test(visitorMessage) ? "search" : "location", needsClarification: false };
   // The profile every plan built from this message uses: what is stored plus what was just understood.
   const understoodVisit = applied ? resolveVisitWindow(catalogResult.catalog, preferencesNow, clock.nowMinute) : visit;
   const startedVisit = visitStarted(currentPlan, nowMin);
   const visitHistory = session.visitor ?? session.guestProfile;
   const guestSignal = visitHistory ? { visitedKeys: visitHistory.visitedKeys } : null;
   const guardTopic = decision.intent === "chat" ? guardrailTopic(visitorMessage) : null;
-  if (pendingChange) {
+  if (pendingChange && !mapRequest) {
     contextToPersist = mergeAssistantContext(storedContext, { pendingStopChange: null });
     contextChanged = true;
   }
@@ -379,6 +382,8 @@ export async function POST(request: Request, context: Context) {
   // Names the rewritten reply must keep (the stops dropped because the youngest child is too young).
   let profileMentions: string[] = [];
   let directionsBrief: WalkingBrief | null = null;
+  let mapView: MapView | undefined;
+  let mapTargetToRemember: string | null = null;
   // "alternatives" changes nothing, but must skip cancelled or delayed activities like a real swap.
   const canChangePlan = ["build", "shorten", "remove", "swap", "add", "profile", "alternatives"].includes(decision.intent);
   const live = canChangePlan
@@ -405,6 +410,23 @@ export async function POST(request: Request, context: Context) {
         ? "That proposal is no longer available, so nothing was changed. Tell me what you'd like and I'll prepare a new one."
         : "ما عاد هذا الاقتراح متاحًا، وما تغيّر شيء في مسارك. قل لي وش تبي وأجهز لك اقتراحًا جديدًا.";
     assistantResultType = "ANSWER";
+  } else if (mapRequest) {
+    // Displaying the map is read-only. Never select an arbitrary result as a pronoun's destination.
+    const candidates = mapRequest.kind === "previous" ? storedContext?.mapTargetIds ?? []
+      : mapRequest.kind === "named" ? namedMapTargets(mapRequest.query, site) : [];
+    const target = uniqueMapTarget(candidates, site);
+    const focusId = target?.focusId ?? null;
+    const label = target?.label ?? null;
+    mapView = { focusId, label };
+    decision.needsClarification = mapRequest.kind !== "venue" && !focusId;
+    answer = target?.zoneLabel
+      ? english ? `I highlighted «${target.zoneLabel}», the zone for «${label}». There isn't an exact pin in the venue map.` : `حددت لك منطقة «${target.zoneLabel}» اللي فيها «${label}». ما فيه نقطة دقيقة في الخريطة.`
+      : label ? english ? `Here's «${label}» on the map.` : `هذا موقع «${label}» على الخريطة.`
+      : decision.needsClarification
+        ? english ? "Here's the venue map. Which place should I highlight?" : "هذي خريطة الفعالية. أي مكان تبي أحدد لك؟"
+        : english ? "Here's the venue map." : "هذي خريطة الفعالية.";
+    if (mapRequest.kind === "named" && target) mapTargetToRemember = target.id;
+    assistantResultType = decision.needsClarification ? "CLARIFICATION" : "TOOL_RESULT";
   } else if (category) {
     // Audit 1.5/3.2: the category is a hard filter; the nearest members by real walking minutes from
     // where the visitor is (said in this message, else the best known origin). Never another category.
@@ -920,7 +942,7 @@ export async function POST(request: Request, context: Context) {
   };
   const redactedMessage = redactConversationText(visitorMessage);
   // البلاغات والطوارئ تبقى بنصها الحتمي حرفيًا؛ ما نترك صياغتها للنموذج.
-  if (channel !== "call" && decision.intent !== "help" && !typedProposalDecision && !guardTopic) {
+  if (!mapView && channel !== "call" && decision.intent !== "help" && !typedProposalDecision && !guardTopic) {
     const composed = await composeReply({
       message: redactedMessage,
       draft: answer,
@@ -943,6 +965,14 @@ export async function POST(request: Request, context: Context) {
     answer = composed.text;
   }
   rememberChatTurn(session.id, redactedMessage, answer);
+
+  if (!mapView && ["location", "search", "schedule", "alternatives"].includes(decision.intent)) {
+    const ids = sources.flatMap(({ id, kind }) => typeof id === "string" && ["location", "activity", "zone"].includes(String(kind)) ? [id] : []);
+    const preferred = directionsBrief?.targetId
+      ?? (decision.intent === "location" && /أقرب|اقرب|nearest|closest/i.test(visitorMessage) ? ids[0] : null);
+    contextToPersist = mergeAssistantContext(contextToPersist, { mapTargetIds: preferred ? [preferred] : ids });
+    contextChanged = true;
+  }
 
   const retentionExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
   const contextData = contextChanged
@@ -1077,7 +1107,8 @@ export async function POST(request: Request, context: Context) {
         });
         handoffId = handoff.id;
       }
-      await tx.visitorSession.update({ where: { id: session.id }, data: { lastSeenAt: new Date(), ...contextData } });
+      const update = mapTargetToRemember ? await mapTargetContextUpdate(tx, session.id, mapTargetToRemember) : contextData;
+      await tx.visitorSession.update({ where: { id: session.id }, data: { lastSeenAt: new Date(), ...update } });
     });
   }
 
@@ -1113,6 +1144,7 @@ export async function POST(request: Request, context: Context) {
       sources,
       warnings,
       directions: directionsBrief,
+      ...(mapView ? { mapView } : {}),
       handoff: handoffId ? { id: handoffId, status: "OPEN" } : null,
       clock,
       // Audit 1.1/1.2: the reply language, the defaults a fresh plan used (tappable chips that type a

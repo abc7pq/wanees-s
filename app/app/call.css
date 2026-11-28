@@ -167,16 +167,17 @@ dialog.visitor-dialog.bottom-sheet.call-dialog {
 .vc-saved .vc-primary { width: min(100%, 250px); }
 
 /* guidance: the venue map takes the screen, the call floats on it */
-.vc[data-stage="nav"] .vc-stage { position: static; justify-content: space-between; }
+.vc:is([data-stage="nav"], [data-stage="map"]) .vc-stage { position: static; justify-content: space-between; }
 .vc-map { position: absolute; inset: 0; z-index: 0; background: #ece7fd; animation: vc-in 0.35s ease both; }
 .vc-map > *, .vc-map .geo-map-container, .vc-map .map-card, .vc-map .pm-map { height: 100% !important; min-height: 0 !important; border-radius: 0 !important; margin: 0 !important; }
 .vc-map .pm-legend, .vc-map .pm-notice, .vc-map .pm-segment { display: none; }
 .vc-map .pm-tools { top: auto; bottom: 228px; }
 .vc-map .leaflet-container { background: #ece7fd !important; }
 /* The header melts into the map from the very top edge, safe area included. */
-.vc[data-stage="nav"] .vc-top { margin-top: calc(-1 * max(10px, env(safe-area-inset-top))); padding-top: calc(2px + max(10px, env(safe-area-inset-top))); background: linear-gradient(180deg, #6a4fe0 0%, rgba(106, 79, 224, 0.9) 55%, rgba(106, 79, 224, 0) 100%); padding-bottom: 34px; }
+.vc:is([data-stage="nav"], [data-stage="map"]) .vc-top { margin-top: calc(-1 * max(10px, env(safe-area-inset-top))); padding-top: calc(2px + max(10px, env(safe-area-inset-top))); background: linear-gradient(180deg, #6a4fe0 0%, rgba(106, 79, 224, 0.9) 55%, rgba(106, 79, 224, 0) 100%); padding-bottom: 34px; }
 .vc-dest { position: relative; z-index: 2; align-self: flex-start; margin: 2px 16px 0; padding: 8px 14px; border-radius: 14px; background: rgba(52, 40, 96, 0.9); color: #fff; display: grid; box-shadow: 0 6px 16px rgba(20, 10, 50, 0.25); animation: vc-rise 0.4s ease both; }
 .vc-dest b { font-size: 15px; }
+.vc-dest h2 { font-size: 15px; margin: 0; }
 .vc-dest small { font-size: 12.5px; color: rgba(255, 255, 255, 0.86); }
 .vc-guide { position: relative; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 14px 8px; padding: 12px 14px; border-radius: 20px; background: rgba(52, 44, 88, 0.95); color: #fff; box-shadow: 0 8px 22px rgba(20, 10, 50, 0.3); animation: vc-rise 0.4s ease both; }
 .vc-guide > div { display: grid; flex: 1; min-width: 0; }
@@ -184,8 +185,8 @@ dialog.visitor-dialog.bottom-sheet.call-dialog {
 .vc-guide small { font-size: 13.5px; color: rgba(255, 255, 255, 0.86); }
 .vc-guide-icon { display: grid; place-items: center; flex: none; width: 46px; height: 46px; border-radius: 50%; background: linear-gradient(145deg, #9a6bfa, #6a34dc); color: #fff; font-size: 24px; line-height: 1; }
 .vc-chip { flex: 1 0 100%; min-height: 40px; padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.4); background: transparent; color: #fff; font-size: 13px; font-weight: 600; }
-.vc[data-stage="nav"] .vc-foot { position: relative; z-index: 2; background: linear-gradient(180deg, rgba(244, 241, 255, 0) 0, rgba(244, 241, 255, 0.92) 34%, #f4f1ff 100%); padding-top: 18px; }
-.vc[data-stage="nav"] .vc-note { display: none; }
+.vc:is([data-stage="nav"], [data-stage="map"]) .vc-foot { position: relative; z-index: 2; background: linear-gradient(180deg, rgba(244, 241, 255, 0) 0, rgba(244, 241, 255, 0.92) 34%, #f4f1ff 100%); padding-top: 18px; }
+.vc:is([data-stage="nav"], [data-stage="map"]) .vc-note { display: none; }
 
 /* ---------- control bar: same place in every state ---------- */
 .vc-foot { position: relative; z-index: 3; display: grid; gap: 8px; justify-items: center; padding: 6px 16px 0; }

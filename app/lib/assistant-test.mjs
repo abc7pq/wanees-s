@@ -22,7 +22,7 @@ import {
   searchActivities,
 } from "./assistant.ts";
 import { composeReply, parseCommand } from "./llm.ts";
-import { mergeAssistantContext, readAssistantContext } from "./assistant-context.ts";
+import { mapTargetContextUpdate, mergeAssistantContext, readAssistantContext } from "./assistant-context.ts";
 
 const inheritedLlmKey = process.env.OPENAI_API_KEY;
 const inheritedLlmFlag = process.env.WANEES_FEATURE_LLM_ADAPTER;
@@ -108,6 +108,22 @@ assert.equal(clarified.preferenceHint, "quiet");
 assert.equal((await decide("الأولى", site, ordinalPlan, profile, profile.start_min, null, pendingStopChange)).targetId, "roaming");
 assert.equal((await decide("وين دورة المياه؟", site, ordinalPlan, profile, profile.start_min, null, pendingStopChange)).intent, "location");
 assert.equal(mergeAssistantContext(pendingContext, { pendingStopChange: null }).pendingStopChange, undefined);
+
+{
+  const now = new Date();
+  const stopFeedback = [{ activityKey: "recent-stop", rating: 5, atMinute: 180 }];
+  const latest = mergeAssistantContext(pendingContext, { stopFeedback, callCount: 2 });
+  const tx = { $queryRaw: async (query, id) => {
+    assert.equal(id, "test-session");
+    assert.match(query.join("?"), /FOR NO KEY UPDATE/);
+    return [{ assistantContext: latest, assistantContextExpiresAt: new Date(now.getTime() + 10_000) }];
+  } };
+  const data = await mapTargetContextUpdate(tx, "test-session", "west-entrance", now);
+  assert.deepEqual(data.assistantContext.mapTargetIds, ["west-entrance"]);
+  assert.deepEqual(data.assistantContext.stopFeedback, stopFeedback);
+  assert.deepEqual(JSON.parse(JSON.stringify(data.assistantContext.pendingStopChange)), latest.pendingStopChange);
+  assert.equal(data.assistantContext.callCount, 2);
+}
 
 const search = searchActivities("أبي تجربة مغامرة", site, profile, catalogVersionId);
 assert.ok(search.length > 0, "search tool should return grounded catalog results");

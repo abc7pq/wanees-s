@@ -82,3 +82,16 @@ test("a call plans from one sentence, saves on a spoken yes, and keeps running b
   await expect(call).toBeVisible();
   await expect(call.getByRole("button", { name: "إنهاء المكالمة" })).toBeVisible();
 });
+
+test("a spoken map request opens the venue map inside the ongoing call", async ({ page }) => {
+  await scriptSpeech(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${visitor}/e/${slug}`);
+  await page.getByRole("button", { name: /^مكالمة مع ونيس/ }).click();
+  const call = page.getByRole("dialog", { name: "محادثة صوتية مع ونيس" });
+  await call.getByRole("button", { name: "ابدأ المكالمة" }).click();
+  await say(page, "افتح الخريطة");
+  await expect(call.getByRole("heading", { name: "خريطة الفعالية" })).toBeVisible();
+  await expect(call.getByRole("application", { name: /خريطة تفاعلية/ })).toBeVisible();
+  await expect(call.getByRole("button", { name: "إنهاء المكالمة" })).toBeVisible();
+});
