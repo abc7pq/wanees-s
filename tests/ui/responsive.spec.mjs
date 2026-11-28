@@ -23,22 +23,32 @@ const widths = [
   { width: 1920, height: 1080 },
 ];
 
-async function expectResponsive(page) {
+async function expectResponsive(page, staleWideLayout = false) {
   await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
   await expect(page.getByRole("main")).toBeVisible();
-  const sizes = await page.evaluate(() => ({
-    width: document.documentElement.clientWidth,
-    scrollWidth: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth),
-    clippedControls: [...document.querySelectorAll("main button, main input, main select, header a")].filter((element) => {
-      if (element.closest(".map-card, [aria-hidden=true]")) return false;
-      // A sideways-scrolling strip (suggestion chips) is reachable by swiping: not clipped.
-      for (let node = element.parentElement; node && node !== document.body; node = node.parentElement) {
-        if (/auto|scroll/.test(getComputedStyle(node).overflowX) && node.scrollWidth > node.clientWidth) return false;
-      }
-      const bounds = element.getBoundingClientRect();
-      return bounds.width > 0 && (bounds.left < -1 || bounds.right > document.documentElement.clientWidth + 1);
-    }).map((element) => element.getAttribute("aria-label") || element.textContent?.trim()),
-  }));
+  const sizes = await page.evaluate((stale) => {
+    const shell = document.querySelector(".visitor-plan");
+    const previous = shell?.getAttribute("data-wide");
+    // WebKit can apply the new viewport before React processes the media-query change event.
+    if (stale && previous != null) shell.setAttribute("data-wide", "true");
+    try {
+      return {
+        width: document.documentElement.clientWidth,
+        scrollWidth: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth),
+        clippedControls: [...document.querySelectorAll("main button, main input, main select, header a")].filter((element) => {
+          if (element.closest(".map-card, [aria-hidden=true]")) return false;
+          // A sideways-scrolling strip (suggestion chips) is reachable by swiping: not clipped.
+          for (let node = element.parentElement; node && node !== document.body; node = node.parentElement) {
+            if (/auto|scroll/.test(getComputedStyle(node).overflowX) && node.scrollWidth > node.clientWidth) return false;
+          }
+          const bounds = element.getBoundingClientRect();
+          return bounds.width > 0 && (bounds.left < -1 || bounds.right > document.documentElement.clientWidth + 1);
+        }).map((element) => element.getAttribute("aria-label") || element.textContent?.trim()),
+      };
+    } finally {
+      if (stale && previous != null) shell.setAttribute("data-wide", previous);
+    }
+  }, staleWideLayout);
   expect(sizes.scrollWidth).toBeLessThanOrEqual(sizes.width + 1);
   expect(sizes.clippedControls).toEqual([]);
 }
@@ -135,6 +145,7 @@ test("visitor tabs, directions focus, and chat draft survive viewport changes", 
   for (const size of widths) {
     await page.setViewportSize(size);
     await expect(composer).toBeVisible();
+    if (size.width === 320) await expectResponsive(page, true);
     await expectResponsive(page);
   }
 });
