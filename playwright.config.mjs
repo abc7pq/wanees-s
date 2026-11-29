@@ -19,6 +19,9 @@ export default defineConfig({
     // bypass page.route(): mocked crowd/live data is replaced by the real server's and route.abort()
     // stops working (the board.spec.mjs:94 WebKit failures). No UI test exercises the worker itself.
     serviceWorkers: "block",
+    // Every test starts past the demo code on «ابدأ مع ونيس» (app/lib/start-gate.ts); start-gate.spec.mjs
+    // clears it to check the code itself. A cookie is per host, so it covers every port the runner uses.
+    storageState: { cookies: ["127.0.0.1", "localhost"].map((domain) => ({ name: "wanees_start", value: "1", domain, path: "/", expires: -1, httpOnly: false, secure: false, sameSite: "Lax" })), origins: [] },
   },
   projects: ["chromium", "firefox", "webkit"].map((browserName) => ({ name: browserName, use: { browserName } })),
 });

@@ -398,3 +398,15 @@
 }
 :root[data-theme="dark"]:has(.visitor-flow, .visitor-plan) .start-scene img[class*="mascot"] { border-radius: 0; -webkit-mask-image: radial-gradient(closest-side, #000 80%, transparent 100%); mask-image: radial-gradient(closest-side, #000 80%, transparent 100%); }
 :root[data-theme="dark"] .start-skyline { color: #5b4699; }
+
+/* «ابدأ مع ونيس»: the demo code sheet (lib/start-gate.ts). */
+.start-gate-form { display: grid; gap: 12px; text-align: center; padding-bottom: 6px; }
+.start-gate-form p { margin: 0; color: var(--muted, #6b5a8a); }
+.start-gate-input {
+  direction: ltr; width: min(100%, 240px); justify-self: center; padding: 12px 16px;
+  border: 1px solid var(--line); border-radius: 18px; background: var(--surface); color: var(--ink);
+  font: inherit; font-size: 30px; font-weight: 700; letter-spacing: 0.4em; text-align: center;
+}
+.start-gate-input[aria-invalid="true"] { border-color: #c2410c; }
+.start-gate-form .start-gate-error { color: #c2410c; font-weight: 600; }
+.start-gate-form .cta { justify-self: center; min-width: 160px; }

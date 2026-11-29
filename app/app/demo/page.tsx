@@ -34,6 +34,7 @@ import type { IncentiveDisplay } from "@/lib/incentives/types";
 import { ItineraryTimeRange } from "@/lib/quiz-progress";
 import { clock12, clockRange12 } from "@/lib/clock-format";
 import { applyReplanOutcome, sendReplanDecision, STALE_PROPOSAL_MESSAGE } from "@/lib/replan-decision";
+import { START_GATE_COOKIE, isStartCode, startUnlocked as readStartUnlocked } from "@/lib/start-gate";
 import { preferencesFromSnapshot as savedPreferences } from "@/lib/visitor-preferences";
 import { understandMessage } from "@/lib/visitor-understanding";
 import type { GuideState } from "@/components/PrecisionGuide";
@@ -371,6 +372,31 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
   const chatInputRef = useRef<HTMLInputElement | null>(null);
   // Redesign: «ابدأ مع ونيس» is the home of the conversation, with two ways in (chat, call).
   const [welcomeMode, setWelcomeMode] = useState<"hub" | "chat">("hub");
+  // «ابدأ مع ونيس» opens with the demo code (lib/start-gate.ts); once entered, this browser keeps it.
+  const [startUnlocked, setStartUnlocked] = useState(false);
+  const [startGateOpen, setStartGateOpen] = useState(false);
+  const [startGateCode, setStartGateCode] = useState("");
+  const [startGateWrong, setStartGateWrong] = useState(false);
+  const startGateNext = useRef<(() => void) | null>(null);
+  const startGateOpener = useRef<HTMLElement | null>(null);
+  useEffect(() => { setStartUnlocked(readStartUnlocked(document.cookie)); }, []);
+  const withStartCode = (action: () => void, opener?: HTMLElement | null) => {
+    if (startUnlocked) { action(); return; }
+    startGateNext.current = action;
+    startGateOpener.current = opener ?? null;
+    setStartGateCode("");
+    setStartGateWrong(false);
+    setStartGateOpen(true);
+  };
+  const submitStartCode = () => {
+    if (!isStartCode(startGateCode)) { setStartGateWrong(true); return; }
+    document.cookie = START_GATE_COOKIE;
+    setStartUnlocked(true);
+    setStartGateOpen(false);
+    const next = startGateNext.current;
+    startGateNext.current = null;
+    next?.();
+  };
   const [homeView, setHomeView] = useState<"hub" | "chat">("hub");
   const [chatListening, setChatListening] = useState(false);
   // The call screen: what it shows, whether the engine is working, and the saved-plan confirmation.
@@ -2173,10 +2199,10 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
             <div className="guest-return" role="group" aria-labelledby="guest-return-title">
               <p id="guest-return-title" className="guide"><b>هلا فيك من جديد!</b> نفس جوّ المرة الماضية؟</p>
               <div className="opening-actions">
-                <button type="button" className="cta" disabled={isBuildingPlan || visitorCheck !== "done"} onClick={() => void startFromConversation("", returningGuest.preferences ?? {})}>
+                <button type="button" className="cta" disabled={isBuildingPlan || visitorCheck !== "done"} onClick={(event) => withStartCode(() => void startFromConversation("", returningGuest.preferences ?? {}), event.currentTarget)}>
                   {isBuildingPlan ? "أجهز جولتك…" : "إيه، نفس الجو"}
                 </button>
-                <button type="button" className="cta secondary" disabled={isBuildingPlan} onClick={() => { setReturningGuest(null); setWelcomeMode("chat"); requestAnimationFrame(() => document.getElementById("opening-message")?.focus()); }}>لا، شي جديد</button>
+                <button type="button" className="cta secondary" disabled={isBuildingPlan} onClick={(event) => withStartCode(() => { setReturningGuest(null); setWelcomeMode("chat"); requestAnimationFrame(() => document.getElementById("opening-message")?.focus()); }, event.currentTarget)}>لا، شي جديد</button>
               </div>
             </div>
           )}
@@ -2205,13 +2231,13 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
           {welcomeMode === "hub" && eventLoadState !== "error" && !mustRegister && (
             <div className="start-choices" role="group" aria-label="اختر طريقة تفاعلك مع ونيس">
               {!isPitch && (
-                <button type="button" className="start-choice is-call" disabled={!canStart} onClick={() => void startFromConversation(openingText, null, { call: true })}>
+                <button type="button" className="start-choice is-call" disabled={!canStart} onClick={(event) => withStartCode(() => void startFromConversation(openingText, null, { call: true }), event.currentTarget)}>
                   <span className="start-choice-icon" aria-hidden="true"><Icon name="phone" size={24}/></span>
                   <span className="start-choice-text"><b>مكالمة مع ونيس</b><small>{isBuildingPlan ? "أجهّز المكالمة…" : "تخطيط وتوجيه صوتيًا"}</small></span>
                   <span className="start-choice-go" aria-hidden="true"><Icon name="chevron" size={18}/></span>
                 </button>
               )}
-              <button type="button" className="start-choice is-chat" disabled={eventLoadState !== "ready"} onClick={() => { setWelcomeMode("chat"); requestAnimationFrame(() => document.getElementById("opening-message")?.focus()); }}>
+              <button type="button" className="start-choice is-chat" disabled={eventLoadState !== "ready"} onClick={(event) => withStartCode(() => { setWelcomeMode("chat"); requestAnimationFrame(() => document.getElementById("opening-message")?.focus()); }, event.currentTarget)}>
                 <span className="start-choice-icon" aria-hidden="true"><Icon name="chat" size={24}/></span>
                 <span className="start-choice-text"><b>شات مع ونيس</b><small>تخطيط واستفسارات كتابية</small></span>
                 <span className="start-choice-go" aria-hidden="true"><Icon name="chevron" size={18}/></span>
@@ -2276,6 +2302,27 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
             {showOperatorLink && <a className="ghost-link" href="/ops">لوحة المشغّل <span aria-hidden="true">←</span></a>}
           </p>}
         </div>
+        {startGateOpen && (
+          <VisitorDialog label="رمز الدخول" className="start-gate" opener={startGateOpener.current} onClose={() => setStartGateOpen(false)}>
+            <form className="start-gate-form" onSubmit={(event) => { event.preventDefault(); submitStartCode(); }}>
+              <p>ونيس في وضع العرض التجريبي. اكتب الرمز عشان تبدأ.</p>
+              <input
+                className="start-gate-input"
+                aria-label="رمز الدخول"
+                inputMode="numeric"
+                autoComplete="off"
+                autoFocus
+                maxLength={4}
+                value={startGateCode}
+                aria-invalid={startGateWrong || undefined}
+                aria-describedby={startGateWrong ? "start-gate-error" : undefined}
+                onChange={(event) => { setStartGateCode(event.target.value.replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d))).replace(/\D/g, "").slice(0, 4)); setStartGateWrong(false); }}
+              />
+              {startGateWrong && <p id="start-gate-error" className="start-gate-error" role="alert">الرمز غير صحيح، جرّب مرة ثانية.</p>}
+              <button type="submit" className="cta" disabled={startGateCode.length < 4}>افتح</button>
+            </form>
+          </VisitorDialog>
+        )}
         {confirmDeleteGuest && (
           <VisitorDialog label="حذف بياناتك المحفوظة؟" className="crowd-sheet" opener={deleteGuestOpener.current} onClose={() => setConfirmDeleteGuest(false)}>
             <p>نحذف اسمك ورقم جوالك وكل زياراتك المحفوظة عند المنظّم. ما نقدر نرجعها بعد الحذف.</p>
