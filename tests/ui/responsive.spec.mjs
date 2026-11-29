@@ -26,21 +26,26 @@ const widths = [
 async function expectResponsive(page) {
   await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
   await expect(page.getByRole("main")).toBeVisible();
-  const sizes = await page.evaluate(() => ({
-    width: document.documentElement.clientWidth,
-    scrollWidth: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth),
-    clippedControls: [...document.querySelectorAll("main button, main input, main select, header a")].filter((element) => {
-      if (element.closest(".map-card, [aria-hidden=true]")) return false;
-      // A sideways-scrolling strip (suggestion chips) is reachable by swiping: not clipped.
-      for (let node = element.parentElement; node && node !== document.body; node = node.parentElement) {
-        if (/auto|scroll/.test(getComputedStyle(node).overflowX) && node.scrollWidth > node.clientWidth) return false;
-      }
-      const bounds = element.getBoundingClientRect();
-      return bounds.width > 0 && (bounds.left < -1 || bounds.right > document.documentElement.clientWidth + 1);
-    }).map((element) => element.getAttribute("aria-label") || element.textContent?.trim()),
-  }));
-  expect(sizes.scrollWidth).toBeLessThanOrEqual(sizes.width + 1);
-  expect(sizes.clippedControls).toEqual([]);
+  // The layout mode (phone or wide) is React state that follows the viewport. Right after a resize the
+  // page needs one commit before it can be measured, so the measurement is retried for a short, bounded
+  // time instead of racing that commit (seen on WebKit in CI). The limits themselves are unchanged.
+  await expect(async () => {
+    const sizes = await page.evaluate(() => ({
+      width: document.documentElement.clientWidth,
+      scrollWidth: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth),
+      clippedControls: [...document.querySelectorAll("main button, main input, main select, header a")].filter((element) => {
+        if (element.closest(".map-card, [aria-hidden=true]")) return false;
+        // A sideways-scrolling strip (suggestion chips) is reachable by swiping: not clipped.
+        for (let node = element.parentElement; node && node !== document.body; node = node.parentElement) {
+          if (/auto|scroll/.test(getComputedStyle(node).overflowX) && node.scrollWidth > node.clientWidth) return false;
+        }
+        const bounds = element.getBoundingClientRect();
+        return bounds.width > 0 && (bounds.left < -1 || bounds.right > document.documentElement.clientWidth + 1);
+      }).map((element) => element.getAttribute("aria-label") || element.textContent?.trim()),
+    }));
+    expect(sizes.scrollWidth).toBeLessThanOrEqual(sizes.width + 1);
+    expect(sizes.clippedControls).toEqual([]);
+  }).toPass({ timeout: 5000 });
 }
 
 /** A tab in the app's bottom navigation (a side rail on desktop). */

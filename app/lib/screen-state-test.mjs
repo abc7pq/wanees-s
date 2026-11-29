@@ -1,6 +1,6 @@
 // V9.1 — التكامل المرئي: حالة الشاشة الحقيقية بمعرّفات ثابتة، وحل الإشارات («الثانية»، «اللي على اليمين»، «هذي»).
 import assert from "node:assert/strict";
-import { describeScreen, resolveScreenItem } from "./screen-state.ts";
+import { describeScreen, resolveScreenItem, screenInTransit } from "./screen-state.ts";
 
 const cards = {
   view: "cards",
@@ -59,6 +59,11 @@ const nav = { view: "directions", plan: { state: "approved", stops: 3 }, directi
 assert.match(describeScreen(nav), /التوجيه مفتوح إلى \[mandi\] «مطعم المندي»: 6 دقيقة مشي، من ملعب الأطفال\./);
 assert.equal(resolveScreenItem(nav, "mandi").name, "مطعم المندي");
 assert.match(describeScreen({ ...nav, directions: { ...nav.directions, loading: true } }), /قيد الحساب/, "a route still being computed is not described as open");
+// حالة عابرة (مؤشر التحضير، مسار قيد الحساب) لا تُبلَّغ للنموذج كأنها ما استقرت عليه الشاشة.
+assert.equal(screenInTransit({ ...nav, directions: { ...nav.directions, loading: true } }), true);
+assert.equal(screenInTransit(nav), false);
+assert.equal(screenInTransit({ view: "planning", plan: { state: "none", stops: 0 } }), true);
+assert.equal(screenInTransit({ view: "cards", items: [], plan: { state: "none", stops: 0 } }), false);
 assert.match(describeScreen({ view: "base", plan: { state: "approved", stops: 2 }, minimizedOn: "مساري" }), /المكالمة مصغّرة والزائر على صفحة «مساري»/);
 assert.match(describeScreen({ view: "map", plan: { state: "none", stops: 0 } }), /المعروض الآن: خريطة الفعالية\./);
 

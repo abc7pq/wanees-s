@@ -36,7 +36,7 @@ import { clock12, clockRange12 } from "@/lib/clock-format";
 import { applyReplanOutcome, sendReplanDecision, STALE_PROPOSAL_MESSAGE } from "@/lib/replan-decision";
 import { preferencesFromSnapshot as savedPreferences } from "@/lib/visitor-preferences";
 import { understandMessage } from "@/lib/visitor-understanding";
-import { describeScreen, resolveScreenItem, type ScreenDescriptor } from "@/lib/screen-state";
+import { describeScreen, resolveScreenItem, screenInTransit, type ScreenDescriptor } from "@/lib/screen-state";
 import type { AppView } from "@/lib/app-capabilities";
 import { createAudioMeter } from "@/lib/audio-meter";
 import type { GuideState } from "@/components/PrecisionGuide";
@@ -382,6 +382,17 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
   // and whenever the visitor changes the screen by hand; items keep their stable catalog ids.
   const screenRef = useRef<ScreenDescriptor>({ view: "base", plan: { state: "none", stops: 0 } });
   const toolScreenRef = useRef("");
+  // A tool result reports the screen only after React has committed everything set before it: a tick is
+  // set last, and the effect that sees that tick committed releases the wait. No timers are trusted.
+  const [screenTick, setScreenTick] = useState(0);
+  const screenTickRef = useRef(0);
+  const screenWaitersRef = useRef<Array<{ tick: number; release: () => void }>>([]);
+  useEffect(() => {
+    const ready = screenWaitersRef.current.filter((waiter) => waiter.tick <= screenTick);
+    if (!ready.length) return;
+    screenWaitersRef.current = screenWaitersRef.current.filter((waiter) => waiter.tick > screenTick);
+    for (const waiter of ready) waiter.release();
+  }, [screenTick]);
   // A plan built in this call is shown and stored, and stays «awaiting approval» until the visitor says yes.
   const planAwaitingRef = useRef(false);
   // The suggestion WANEES made, shown under the plan with its add button.
@@ -1477,12 +1488,28 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
   };
 
   // After a state change, wait for React to commit it, so what is reported is what the screen shows.
-  const afterRender = () => new Promise<void>((resolve) => {
+  // The commit is waited for by name (the tick above), never by a timer: a slow device or a busy browser
+  // must not make the model hear about a screen that is one step behind.
+  const screenCommitted = () => new Promise<void>((resolve) => {
+    const tick = ++screenTickRef.current;
     let done = false;
-    const finish = () => { if (!done) { done = true; resolve(); } };
-    requestAnimationFrame(() => setTimeout(finish, 0));
-    setTimeout(finish, 150);
+    const release = () => { if (!done) { done = true; resolve(); } };
+    screenWaitersRef.current.push({ tick, release });
+    setScreenTick(tick);
+    // The page is being torn down and will never commit: the call must not hang on it.
+    window.setTimeout(release, 3000);
   });
+  /** `settle: false` for a result that is already out of date: the screen is showing something newer. */
+  const afterRender = async (settle = true) => {
+    await screenCommitted();
+    // A passing state of this very action (the «preparing» indicator, a route still being computed) is
+    // not what the visitor ends up looking at: wait for what replaces it, for a bounded time.
+    const deadline = performance.now() + 1500;
+    while (settle && screenInTransit(screenRef.current) && performance.now() < deadline) {
+      await new Promise((resolve) => window.setTimeout(resolve, 60));
+      await screenCommitted();
+    }
+  };
   const screenNow = () => {
     const text = describeScreen(screenRef.current);
     toolScreenRef.current = text;
@@ -1557,7 +1584,7 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
         // A newer request is on its way; the plan changed all the same, so its approval state is kept true.
         if (data.plan?.changedBy !== "visitor_command") planAwaitingRef.current = true;
       }
-      await afterRender();
+      await afterRender(!stale);
       realtimeCallRef.current?.markUi(performance.now() - receivedAt);
       const planState = !itineraryRef.current?.stops.length ? "لا يوجد مسار" : planAwaitingRef.current ? "معروض ومحفوظ، بانتظار اعتماد الزائر" : "معتمد ومحفوظ";
       return {

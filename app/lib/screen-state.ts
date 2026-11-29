@@ -39,6 +39,11 @@ const VIEW_TITLES: Record<ScreenDescriptor["view"], string> = {
 
 const quote = (names: string[]) => names.map((name) => `«${name}»`).join("، ");
 
+/** A passing state (the «preparing» indicator, a route still being computed), not what the visitor ends up looking at. */
+export function screenInTransit(screen: ScreenDescriptor) {
+  return screen.view === "planning" || Boolean(screen.directions?.loading);
+}
+
 /** The <screen_state> text: short, ordered, with every stable id the model may send back. */
 export function describeScreen(screen: ScreenDescriptor) {
   const lines: string[] = [];
