@@ -5,6 +5,7 @@ import { authorizeEventRequest } from "@/lib/catalog-auth";
 import { enforceAdminRateLimit, isSameOrigin } from "@/lib/request-security";
 import { withAdminApiContract } from "@/lib/api-response";
 import { parseActivityTags } from "@wanees/engine/content-rules";
+import { parseOfferings } from "@wanees/engine/offerings";
 import { suggestActivityTags } from "@/lib/activity-content";
 
 export const dynamic = "force-dynamic";
@@ -60,6 +61,9 @@ export const POST = withAdminApiContract(async function POST(request: Request, c
   const parsedTags = body?.tags === undefined ? { ok: true as const, tags: [] as string[] } : parseActivityTags(body.tags);
   if (!parsedTags.ok) return errorResponse("INVALID_TAGS", parsedTags.unknown.length ? `وسوم خارج القائمة المعتمدة: ${parsedTags.unknown.join("، ")}.` : "الوسوم يجب أن تكون قائمة نصوص.", 400);
   const descriptionAr = typeof body?.descriptionAr === "string" ? body.descriptionAr.trim().slice(0, 2000) : undefined;
+  // V9.1: what is sold inside the activity; a «trending» item must say what the claim rests on.
+  const parsedOfferings = parseOfferings(body?.offerings);
+  if (!parsedOfferings.ok) return errorResponse("INVALID_OFFERINGS", `قائمة المنتجات والعروض غير صالحة: ${parsedOfferings.error}.`, 400);
   try {
     const created = await prisma.$transaction(async (tx) => {
       const locked = await tx.catalogVersion.updateMany({
@@ -86,6 +90,8 @@ export const POST = withAdminApiContract(async function POST(request: Request, c
           // Suggested tags wait for the organizer: they never join `tags` on their own.
           tagSuggestions: suggestActivityTags({ nameAr, nameEn: typeof body?.nameEn === "string" ? body.nameEn : null, descriptionAr: descriptionAr ?? null, tags: parsedTags.tags }),
           highlightsAr: Array.isArray(body?.highlightsAr) ? body.highlightsAr.filter((item: unknown): item is string => typeof item === "string").map((item: string) => item.trim().slice(0, 80)).filter(Boolean).slice(0, 5) : [],
+          ...(parsedOfferings.offerings.length ? { offerings: parsedOfferings.offerings as unknown as object[] } : {}),
+          trending: body?.trending === true,
           type: typeof body?.type === "string" ? body.type.trim().slice(0, 64) : "experience",
           durationMin,
           priceMinCents: price,

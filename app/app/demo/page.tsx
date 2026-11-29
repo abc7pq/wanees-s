@@ -9,11 +9,11 @@ type Stop = { act_id: string; zone: string; start: number; end: number; walk_min
 type Itinerary = { stops: Stop[]; unfulfilled: string[]; explanations: string[]; total_cost: number };
 type State = { sessionId: string; itineraryId?: string; itinerary: Itinerary | null; now: number; nowText: string; demoMode: boolean };
 type Msg = { role: "agent"; text: string };
-type AssistantSource = { id: string; name: string; zone?: string; zoneName?: string; durationMin?: number; priceSar?: number; eligibilityKnown?: boolean; sourceRef: string; kind?: "activity" | "location" | "zone"; x?: number; y?: number; type?: string; description?: string; reasons?: string[] };
+type AssistantSource = { id: string; name: string; zone?: string; zoneName?: string; durationMin?: number; priceSar?: number; eligibilityKnown?: boolean; sourceRef: string; kind?: "activity" | "location" | "zone"; x?: number; y?: number; type?: string; description?: string; reasons?: string[]; /** V9.1: set on a suggestion WANEES made (the product inside the stop, when the catalog has one). */ opportunity?: { offering?: { name: string; priceSar?: number } | null } };
 type ChatDirections = { targetId: string; targetName: string; totalWalkMin: number; avoided: string[]; crowdedOnRoute: string[] };
 type ChatMsg = { role: "agent" | "user" | "typing"; text: string; options?: AssistantSource[]; ui?: A2uiMessage[] | null; handoff?: boolean; directions?: ChatDirections | null; plan?: Stop[] | null };
 // What the call screen shows right now. It follows the engine's reply for the turn (redesign §4).
-type CallStage = { kind: "base" } | { kind: "cards"; items: AssistantSource[] } | { kind: "plan"; confirmed: boolean } | { kind: "saved" } | { kind: "nav"; targetId: string; targetName: string } | { kind: "proposal" };
+type CallStage = { kind: "base" } | { kind: "cards"; items: AssistantSource[] } | { kind: "plan"; confirmed: boolean } | { kind: "saved" } | { kind: "nav"; targetId: string; targetName: string } | { kind: "map"; focusId: string | null } | { kind: "proposal" };
 type Alert = { stop_act: string; stop_name: string; zone: string; level: number; text: string; suggestion: { id: string; name: string } };
 type PlanDiff = { removed?: { name: string }[]; added?: { name: string; start?: number }[]; moved?: { name: string; from?: { start: number }; to?: { start: number } }[] };
 type ReplanProposal = { id: string; kind?: "assistant" | "live"; candidate: Itinerary; baseItineraryId?: string; baseLiveRevision?: string; proposalExpiresAt?: string | null; diff: PlanDiff; reason?: string; announcedAt?: string; incentive?: IncentiveDisplay | null };
@@ -36,6 +36,9 @@ import { clock12, clockRange12 } from "@/lib/clock-format";
 import { applyReplanOutcome, sendReplanDecision, STALE_PROPOSAL_MESSAGE } from "@/lib/replan-decision";
 import { preferencesFromSnapshot as savedPreferences } from "@/lib/visitor-preferences";
 import { understandMessage } from "@/lib/visitor-understanding";
+import { describeScreen, resolveScreenItem, type ScreenDescriptor } from "@/lib/screen-state";
+import type { AppView } from "@/lib/app-capabilities";
+import { createAudioMeter } from "@/lib/audio-meter";
 import type { GuideState } from "@/components/PrecisionGuide";
 import { TURN_ICON, bearingDegrees, buildManeuvers, describeManeuver, distanceAlongPath, distanceFromPath, nextManeuver } from "@/lib/maneuvers";
 import { VisitorDialog } from "@/components/VisitorDialog";
@@ -50,7 +53,7 @@ import { ToastHost, useToasts } from "@/components/Toast";
 import { VISITOR_TABS, parseVisitorPath, tabPath, type VisitorTabId } from "@/lib/visitor-routes";
 import { acceptGpsSample, freshPosition, gpsRetryDelays, simulatedPosition, type GpsSample } from "@/lib/visitor-position-client";
 import { createVenueGeo, hasGeoCalibration, snapVenuePosition, type GpsRouteNode, type VenueNavigation, type VenuePoint } from "@/lib/venue-gps";
-import { createVoiceCall, type VoiceCallState, type VoiceRecognition, type VoiceReply } from "@/lib/voice-call";
+import { createSpeechOnsetDetector, createVoiceCall, pickSpeechVoice, type VoiceCallState, type VoiceRecognition, type VoiceReply } from "@/lib/voice-call";
 import type { RealtimeCallHandle } from "@/lib/realtime-call";
 import type { A2uiActionMessage, A2uiMessage } from "@/lib/a2ui";
 import { surfaceProposalId } from "@/lib/a2ui-proposal";
@@ -363,7 +366,7 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
   const realtimeCallRef = useRef<RealtimeCallHandle | null>(null);
   const [voiceMode, setVoiceMode] = useState<"realtime" | "browser" | null>(null);
   const [voiceMuted, setVoiceMuted] = useState(false);
-  const callBridgeRef = useRef<{ ask: (request: string) => Promise<unknown>; decide: (decision: "accept" | "keep_current") => Promise<unknown>; confirm: () => Promise<unknown>; feedback: (args: { activity: string; rating: number }) => Promise<unknown> } | null>(null);
+  const callBridgeRef = useRef<{ show: (args: { view: AppView; itemId?: string }, info?: { isStale: () => boolean }) => Promise<unknown>; decline: (args: { itemId: string }) => Promise<unknown>; ask: (request: string, itemId?: string, info?: { isStale: () => boolean }) => Promise<unknown>; decide: (decision: "accept" | "keep_current") => Promise<unknown>; confirm: () => Promise<unknown>; feedback: (args: { activity: string; rating: number }) => Promise<unknown> } | null>(null);
   const callOptionsRef = useRef<AssistantSource[] | undefined>(undefined);
   const callUiRef = useRef<A2uiMessage[] | null>(null);
   // The plan the engine saved during the current call turn, so the chat log shows it after the call.
@@ -375,6 +378,46 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
   const [chatListening, setChatListening] = useState(false);
   // The call screen: what it shows, whether the engine is working, and the saved-plan confirmation.
   const [callStage, setCallStage] = useState<CallStage>({ kind: "base" });
+  // V9.1 — visual integration. The call's real screen state travels to the model with every tool result
+  // and whenever the visitor changes the screen by hand; items keep their stable catalog ids.
+  const screenRef = useRef<ScreenDescriptor>({ view: "base", plan: { state: "none", stops: 0 } });
+  const toolScreenRef = useRef("");
+  // A plan built in this call is shown and stored, and stays «awaiting approval» until the visitor says yes.
+  const planAwaitingRef = useRef(false);
+  // The suggestion WANEES made, shown under the plan with its add button.
+  const [callOpportunity, setCallOpportunity] = useState<AssistantSource | null>(null);
+  // «رجعني»: the views the call screen went through, newest last.
+  const callStageHistoryRef = useRef<CallStage[]>([]);
+  const callStageSeenRef = useRef<CallStage>({ kind: "base" });
+  const callGoingBackRef = useRef(false);
+  // Engine requests from the call run one at a time, in the order they were made, and only the newest
+  // may change what the screen shows: an older result never overwrites a newer one.
+  const callQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const callRequestSeqRef = useRef(0);
+  const callConfirmInFlightRef = useRef<Promise<{ saved: boolean; note: string; reason?: string }> | null>(null);
+  const screenTextRef = useRef("");
+  const screenPushedRef = useRef("");
+  const screenPushTimerRef = useRef<number | undefined>(undefined);
+  // Runs after every render (it only compares two strings): keeps the «back» history of the call screen,
+  // and tells the live call when the visitor changed the screen by hand (a tapped card, the map, an
+  // approval by button). A change a tool made is reported in that tool's own result instead.
+  useEffect(() => {
+    const seen = callStageSeenRef.current;
+    if (seen !== callStage) {
+      if (!callGoingBackRef.current && seen.kind !== "base" && seen.kind !== callStage.kind) callStageHistoryRef.current = [...callStageHistoryRef.current.slice(-7), seen];
+      callGoingBackRef.current = false;
+      callStageSeenRef.current = callStage;
+    }
+    const text = screenTextRef.current;
+    if (voiceMode !== "realtime" || !text || text === screenPushedRef.current) return;
+    window.clearTimeout(screenPushTimerRef.current);
+    screenPushTimerRef.current = window.setTimeout(() => {
+      const latest = screenTextRef.current;
+      if (!latest || latest === screenPushedRef.current) return;
+      screenPushedRef.current = latest;
+      if (latest !== toolScreenRef.current) realtimeCallRef.current?.context(latest);
+    }, 450);
+  });
   const [callWorking, setCallWorking] = useState(false);
   // What the visitor asked for in this turn (family, shows, games…), shown around WANEES while the engine plans.
   const [callNeeds, setCallNeeds] = useState<CallNeed[]>([]);
@@ -1119,10 +1162,10 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
 
   // Navigation inside the call (redesign §5): the walking route to `targetId` on the venue map, from
   // the visitor's GPS position when the venue is calibrated, else from where the plan says they are.
-  const startCallNav = async (targetId?: string, targetName?: string) => {
+  const startCallNav = async (targetId?: string, targetName?: string): Promise<{ shown: boolean; targetId?: string; name?: string; walkMin?: number; from?: string; reason?: string }> => {
     const upcoming = state?.itinerary?.stops.find((stop) => stop.end > state.now);
     const target = targetId || upcoming?.act_id || "";
-    if (!target) return;
+    if (!target) return { shown: false, reason: "no_destination" };
     const name = targetName
       || state?.itinerary?.stops.find((stop) => stop.act_id === target)?.name
       || eventCatalog?.activities.find((activity) => activity.id === target)?.name
@@ -1134,23 +1177,37 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
     setCallNavBusy(true);
     const request = ++callNavRequestRef.current;
     const current = () => callNavRequestRef.current === request;
+    // The route from where the plan says the visitor is appears at once (and is what the call is told);
+    // a GPS fix, when the venue is calibrated and the visitor allows it, then replaces it with live
+    // guidance from their position, without keeping the voice waiting for the fix.
+    let quick: Awaited<ReturnType<typeof fetchDirections>> = null;
     try {
-      // The route from where the plan says the visitor is appears at once; a GPS fix, when the venue
-      // is calibrated and the visitor allows it, then replaces it with live guidance from their position.
-      const quick = await fetchDirections(currentPosition()?.nodeId ?? visitOrigin(), target);
-      if (!current()) return;
-      if (quick) { setCallRoute(quick.result); setMapPath(quick.result.pathNodes); setMapFocus(null); }
-      setCallNavBusy(false);
-      if (!gpsAvailable) return;
-      const live = await fetchDirections("", target, true);
-      if (!current()) return;
-      if (live?.fix && !live.result.demoRoute && live.result.pathNodes.length) {
-        setCallRoute(live.result);
-        showDirectionsOnMap(live.result, { fix: live.fix, inCall: true });
-      } else if (quick) { setCallRoute(quick.result); setMapPath(quick.result.pathNodes); }
-    } finally {
-      if (current()) setCallNavBusy(false);
+      quick = await fetchDirections(currentPosition()?.nodeId ?? visitOrigin(), target);
+    } catch {
+      quick = null;
     }
+    if (!current()) return { shown: false, reason: "superseded" };
+    if (quick) { setCallRoute(quick.result); setMapPath(quick.result.pathNodes); setMapFocus(null); }
+    setCallNavBusy(false);
+    if (gpsAvailable) {
+      void (async () => {
+        try {
+          const live = await fetchDirections("", target, true);
+          if (!current()) return;
+          if (live?.fix && !live.result.demoRoute && live.result.pathNodes.length) {
+            setCallRoute(live.result);
+            showDirectionsOnMap(live.result, { fix: live.fix, inCall: true });
+          } else if (quick) { setCallRoute(quick.result); setMapPath(quick.result.pathNodes); }
+        } catch {
+          // The route from the plan's position stays on the map.
+        } finally {
+          if (current()) setCallNavBusy(false);
+        }
+      })();
+    }
+    return quick
+      ? { shown: true, targetId: target, name: quick.result.target.name || name, walkMin: quick.result.totalWalkMin, from: quick.result.origin.name }
+      : { shown: false, targetId: target, name, reason: "no_route" };
   };
 
   // The needs heard in the visitor's own words, for the planning view. Presentation only: the engine
@@ -1177,23 +1234,33 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
 
   // «اعتمد الخطة»: the engine stores a plan when it builds it, so approving reads the visitor's saved
   // plan back from the server first. The confirmation appears only when the database has it.
-  const confirmPlanInCall = async (): Promise<{ saved: boolean; note: string }> => {
-    if (!itineraryRef.current?.stops.length) return { saved: false, note: "ما فيه خطة مبنية بعد" };
-    if (modeRef.current !== "durable") { setCallStage({ kind: "saved" }); return { saved: true, note: "الخطة في صفحة مساري" }; }
-    setCallConfirmBusy(true);
-    try {
-      const current = (await durableRequest(`/api/v1/events/${encodeURIComponent(eventSlug)}/itinerary`)).data;
-      if (!current?.itinerary?.stops?.length) throw new Error("PLAN_NOT_SAVED");
-      adoptPlanFromReply(current);
-      setCallStage({ kind: "saved" });
-      trackDurable(eventSlug, "activity_viewed");
-      return { saved: true, note: "الخطة محفوظة في صفحة مساري (جدوله)، ويقدر يعدّلها أي وقت. اعرض عليه تبدأ توجيهه لأول محطة." };
-    } catch {
-      showToast("ما قدرت أتأكد من حفظ الخطة الآن. جرّب مرة ثانية.");
-      return { saved: false, note: "تعذر التحقق من حفظ الخطة؛ لا تقل إنها أُضيفت. اطلب منه يحاول مرة ثانية." };
-    } finally {
-      setCallConfirmBusy(false);
-    }
+  const confirmPlanInCall = (): Promise<{ saved: boolean; note: string; reason?: string }> => {
+    // V9.1: «تمام» with nothing waiting for approval must not save or change anything.
+    if (!itineraryRef.current?.stops.length) return Promise.resolve({ saved: false, reason: "no_plan", note: "ما فيه خطة مبنية بعد؛ لا تقل إن شيئًا حُفظ." });
+    if (!planAwaitingRef.current) return Promise.resolve({ saved: false, reason: "nothing_awaiting_approval", note: "الجدول معتمد من قبل وما فيه خطة جديدة تنتظر الاعتماد. ما تغيّر شيء؛ لا تقل إنك حفظت شيئًا الآن." });
+    // A second «اعتمد» (voice and button together, or a retry) joins the first: one check, one answer.
+    if (callConfirmInFlightRef.current) return callConfirmInFlightRef.current;
+    const run = (async () => {
+      if (modeRef.current !== "durable") { planAwaitingRef.current = false; setCallStage({ kind: "saved" }); return { saved: true, note: "الخطة في صفحة مساري" }; }
+      setCallConfirmBusy(true);
+      try {
+        const current = (await durableRequest(`/api/v1/events/${encodeURIComponent(eventSlug)}/itinerary`)).data;
+        if (!current?.itinerary?.stops?.length) throw new Error("PLAN_NOT_SAVED");
+        adoptPlanFromReply(current);
+        planAwaitingRef.current = false;
+        setCallStage({ kind: "saved" });
+        trackDurable(eventSlug, "activity_viewed");
+        return { saved: true, note: "الخطة معتمدة ومحفوظة في صفحة مساري، ويقدر يعدّلها أي وقت." };
+      } catch {
+        showToast("ما قدرت أتأكد من حفظ الخطة الآن. جرّب مرة ثانية.");
+        return { saved: false, reason: "check_failed", note: "تعذر التحقق من حفظ الخطة؛ لا تقل إنها حُفظت. اعرض عليه المحاولة مرة ثانية." };
+      } finally {
+        setCallConfirmBusy(false);
+      }
+    })();
+    callConfirmInFlightRef.current = run;
+    void run.finally(() => { if (callConfirmInFlightRef.current === run) callConfirmInFlightRef.current = null; });
+    return run;
   };
 
   // A spoken yes or no on what the call screen is showing (the browser-speech call has no tools; the
@@ -1209,9 +1276,12 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
       const outcome = await resolveReplanProposal(yes ? "accept" : "keep_current");
       return { text: outcome === "applied" ? "تم، عدّلت لك الخطة في جدولك." : outcome === "kept" ? "تمام، خليت مسارك مثل ما هو." : "ما قدرت أحفظ اختيارك، جرّب من الزر على الشاشة." };
     }
+    // A suggestion WANEES just made is the question on the table: «إيه» or «لا» answers it (the engine adds
+    // it or remembers the refusal). «اعتمد» is about the plan itself.
+    if (callOpportunity && callStage.kind === "plan" && !/(?:^| )(?:اعتمد|اعتمدها|اعتمده)(?: |$)/.test(value)) return null;
     if (callStage.kind === "plan" && !callStage.confirmed && yes) {
       const result = await confirmPlanInCall();
-      return { text: result.saved ? "أضفت لك الخطة بصفحة جدولك، وتقدر تعدل عليها بأي وقت. تبي أبدأ أوجهك لأول محطة؟" : "ما قدرت أتأكد من حفظ الخطة الحين، جرّب مرة ثانية." };
+      return { text: result.saved ? "اعتمدت لك الجدول وهو بصفحة مساري. تبي أوجهك لأول محطة؟" : "ما قدرت أتأكد من حفظ الخطة الحين، جرّب مرة ثانية." };
     }
     if (callStage.kind === "saved" && yes && !isPitch) {
       void startCallNav();
@@ -1222,11 +1292,24 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
   };
 
   // Each engine reply during a call decides what the call screen shows next (redesign §4).
-  const noteCallReply = (data: { intent?: string; itinerary?: Itinerary | null; proposal?: { id?: string } | null; directions?: ChatDirections | null; sources?: AssistantSource[] }) => {
-    if (data.proposal?.id) { setCallStage({ kind: "proposal" }); return; }
+  const noteCallReply = (data: { intent?: string; itinerary?: Itinerary | null; proposal?: { id?: string } | null; directions?: ChatDirections | null; sources?: AssistantSource[]; opportunity?: AssistantSource | null; plan?: { status?: string; changedBy?: string | null } | null }) => {
+    if (data.proposal?.id) { setCallOpportunity(null); setCallStage({ kind: "proposal" }); return; }
     // A plan the engine just built is shown as a schedule to look at; the confirmation comes after the
     // visitor says yes and the saved plan has been read back from the server (confirmPlanInCall).
-    if (data.itinerary) { setCallStage({ kind: "plan", confirmed: false }); return; }
+    // A change the visitor commanded («أضفها», «خلها قبل المطعم») is already their decision: the plan keeps
+    // the approval state it had.
+    if (data.itinerary) {
+      if (data.plan?.changedBy !== "visitor_command") planAwaitingRef.current = true;
+      setCallOpportunity(data.opportunity?.id ? data.opportunity : null);
+      setCallStage({ kind: "plan", confirmed: !planAwaitingRef.current });
+      return;
+    }
+    // «وش أسوي بالوقت الباقي؟»: the suggestion appears under the plan it belongs to.
+    if (data.intent === "opportunity") {
+      setCallOpportunity(data.opportunity?.id ? data.opportunity : null);
+      if (data.opportunity?.id && itineraryRef.current) setCallStage({ kind: "plan", confirmed: !planAwaitingRef.current });
+      return;
+    }
     const cards = ["search", "location", "alternatives", "schedule"].includes(data.intent ?? "") && Array.isArray(data.sources)
       ? data.sources.filter((source) => source?.id && source?.name).slice(0, 3) : [];
     // Several options («وش فيه عروض؟») are shown side by side even when the reply also names the nearest
@@ -1234,7 +1317,9 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
     if (cards.length > 1 && data.intent !== "location") { setCallStage({ kind: "cards", items: cards }); return; }
     if (data.directions?.targetId && !isPitch) { void startCallNav(data.directions.targetId, data.directions.targetName); return; }
     if (cards.length) { setCallStage({ kind: "cards", items: cards }); return; }
-    if ((data.intent === "status" || data.intent === "explain") && itineraryRef.current) { setCallStage({ kind: "plan", confirmed: true }); return; }
+    if ((data.intent === "status" || data.intent === "explain") && itineraryRef.current) { setCallStage({ kind: "plan", confirmed: !planAwaitingRef.current }); return; }
+    // A short answer (a price, the weather, small talk) leaves what the visitor is looking at in place.
+    if (["chat", "faq", "crowd", "unknown", "move", "add", "remove", "swap", "shorten"].includes(data.intent ?? "")) return;
     setCallStage({ kind: "base" });
   };
 
@@ -1285,14 +1370,17 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
           ...(data.itinerary ? { itinerary: data.itinerary } : {}),
           ...(data.clock?.nowMinute != null ? { now: data.clock.nowMinute, nowText: fmt(data.clock.nowMinute) } : {}),
         } : previous);
-        const options = (data.intent === "search" || data.intent === "location") && Array.isArray(data.sources)
-          ? data.sources.filter((source: AssistantSource) => source?.id && source?.name).slice(0, 5)
-          : undefined;
+        // V9.1: a suggestion comes with its own card (the same card component, with «أضف لمساري»).
+        const options = data.opportunity?.id
+          ? [data.opportunity as AssistantSource]
+          : (data.intent === "search" || data.intent === "location") && Array.isArray(data.sources)
+            ? data.sources.filter((source: AssistantSource) => source?.id && source?.name).slice(0, 5)
+            : undefined;
         setMessages((m) => [...m.filter((x) => x.role !== "typing"), { role: "agent", text: data.message, options, ui: Array.isArray(data.ui) ? data.ui : null, handoff: Boolean(data.handoff), directions: data.directions ?? null, plan: data.itinerary?.stops?.length ? data.itinerary.stops : null }]);
         if (data.itinerary) trackDurable(eventSlug, "replan_applied");
         if (fromCall) noteCallReply(data);
         // In a call the proposal is answered on the call screen or by voice, so the call keeps listening.
-        return { text: data.message, needsReview: Boolean(data.proposal) && !fromCall };
+        return { text: data.message, needsReview: Boolean(data.proposal) && !fromCall, language: data.understanding?.language };
       }
       const st = await api("chat", { sessionId, text });
       if (sessionRef.current !== sessionId) return null;
@@ -1326,6 +1414,12 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
     setCallStage({ kind: "base" });
     setCallWorking(false);
     setCallRoute(null);
+    setCallOpportunity(null);
+    // Anything still queued belongs to a call that is over.
+    callRequestSeqRef.current += 1;
+    callStageHistoryRef.current = [];
+    planAwaitingRef.current = false;
+    toolScreenRef.current = "";
     speakerMutedRef.current = false;
     setSpeakerMuted(false);
     voiceCallRef.current?.stop();
@@ -1382,40 +1476,190 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
     return { recorded: true, activity: response.data?.activity ?? activity, rating };
   };
 
-  const askEngineForCall = async (request: string) => {
-    if (/ضعت|ضايعت|ضايع|وين أنا/.test(request)) {
-      if (isPitch) setShowPlaces(true);
-      else void startCallNav();
-      return { message: "عرضت للزائر الخريطة والطريق إلى محطته الجاية على شاشة المكالمة.", intent: "location" };
-    }
-    trackDurable(eventSlug, "assistant_message");
-    setCallNeeds(needsFromText(request));
-    setCallWorking(true);
-    const response = await durableRequest(`/api/v1/events/${encodeURIComponent(eventSlug)}/assistant`, {
-      method: "POST",
-      // The device position (a walkway node) travels with every engine request in the call too (v7).
-      body: JSON.stringify({ message: request, channel: "call", ...(currentPosition() ? { position: currentPosition() } : {}) }),
-    }).finally(() => setCallWorking(false));
-    const data = response.data;
-    noteCallReply(data);
-    if (data.proposal?.id && data.proposal?.candidate) {
-      setReplanFeedback("");
-      setReplanProposal({ ...data.proposal, kind: "assistant" });
-      trackDurable(eventSlug, "replan_proposed");
-    }
-    adoptPlanFromReply(data);
-    callUiRef.current = Array.isArray(data.ui) ? data.ui : null;
-    if (data.itinerary?.stops?.length) callPlanRef.current = data.itinerary.stops;
-    callOptionsRef.current = (data.intent === "search" || data.intent === "location") && Array.isArray(data.sources)
-      ? data.sources.filter((source: AssistantSource) => source?.id && source?.name).slice(0, 5)
-      : undefined;
-    return {
-      draft: data.message,
-      intent: data.intent,
-      facts: data.facts ?? null,
-      proposal: data.proposal ? { pending: true, note: "الاقتراح ظاهر للزائر وينتظر موافقته الصريحة في المكالمة" } : null,
-      handoff: Boolean(data.handoff),
+  // After a state change, wait for React to commit it, so what is reported is what the screen shows.
+  const afterRender = () => new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; resolve(); } };
+    requestAnimationFrame(() => setTimeout(finish, 0));
+    setTimeout(finish, 150);
+  });
+  const screenNow = () => {
+    const text = describeScreen(screenRef.current);
+    toolScreenRef.current = text;
+    return text;
+  };
+  // The catalog item a reference means: what is on the screen first (by id, position or name), then the
+  // event's own catalog. Never a guess: an unknown reference comes back as «ask which one».
+  const resolveCallItem = (reference?: string): { id: string; name: string } | null => {
+    if (!reference) return null;
+    const onScreen = resolveScreenItem(screenRef.current, reference);
+    if (onScreen) return { id: onScreen.id, name: onScreen.name };
+    const key = reference.trim();
+    const activity = eventCatalog?.activities.find((item) => item.id === key || item.name === key);
+    if (activity) return { id: activity.id, name: activity.name };
+    const zone = eventCatalog?.zones.find((item) => item.id === key || item.name === key);
+    if (zone) return { id: zone.id, name: zone.name };
+    const place = eventCatalog?.locations?.find((item) => item.id === key || item.label === key);
+    if (place) return { id: place.id, name: place.label };
+    const stop = itineraryRef.current?.stops.find((item) => item.act_id === key || item.name === key);
+    return stop ? { id: stop.act_id, name: stop.name } : null;
+  };
+
+  const askEngineForCall = (request: string, itemId?: string, info?: { isStale: () => boolean }) => {
+    const seq = ++callRequestSeqRef.current;
+    const run = async () => {
+      // The visitor already asked for something newer while this one waited its turn: it is not sent.
+      if (callRequestSeqRef.current !== seq || info?.isStale()) return { cancelled: true, note: "الزائر طلب شيئًا أحدث قبل تنفيذ هذا الطلب، فلم يُنفَّذ." };
+      if (/ضعت|ضايعت|ضايع|وين أنا/.test(request)) {
+        if (isPitch) setShowPlaces(true);
+        const nav = isPitch ? { shown: true } : await startCallNav();
+        await afterRender();
+        return { message: nav.shown ? "الخريطة والطريق إلى محطته الجاية ظاهرة على شاشة المكالمة." : "تعذر عرض الطريق الآن.", intent: "location", الشاشة: screenNow() };
+      }
+      const item = resolveCallItem(itemId);
+      if (itemId && !item) {
+        return { error: "item_not_found", note: "العنصر المشار إليه غير موجود على الشاشة ولا في الكتالوج. لم يُنفَّذ شيء؛ اسأل الزائر أي واحد يقصد بسؤال قصير.", الشاشة: screenNow() };
+      }
+      trackDurable(eventSlug, "assistant_message");
+      setCallNeeds(needsFromText(request));
+      setCallWorking(true);
+      let data;
+      try {
+        const response = await durableRequest(`/api/v1/events/${encodeURIComponent(eventSlug)}/assistant`, {
+          method: "POST",
+          // The device position (a walkway node) travels with every engine request in the call too (v7),
+          // and so does the item the visitor means on the screen (V9.1).
+          body: JSON.stringify({ message: request, channel: "call", ...(currentPosition() ? { position: currentPosition() } : {}), ...(item ? { focus: { itemId: item.id } } : {}) }),
+        });
+        data = response.data;
+      } finally {
+        if (callRequestSeqRef.current === seq) setCallWorking(false);
+      }
+      const receivedAt = performance.now();
+      // The engine really ran: the route, if it changed, is the visitor's route whatever happens to the reply.
+      adoptPlanFromReply(data);
+      const stale = callRequestSeqRef.current !== seq || Boolean(info?.isStale());
+      if (!stale) {
+        noteCallReply(data);
+        if (data.proposal?.id && data.proposal?.candidate) {
+          setReplanFeedback("");
+          setReplanProposal({ ...data.proposal, kind: "assistant" });
+          trackDurable(eventSlug, "replan_proposed");
+        }
+        callUiRef.current = Array.isArray(data.ui) ? data.ui : null;
+        if (data.itinerary?.stops?.length) callPlanRef.current = data.itinerary.stops;
+        callOptionsRef.current = data.opportunity?.id
+          ? [data.opportunity as AssistantSource]
+          : (data.intent === "search" || data.intent === "location") && Array.isArray(data.sources)
+            ? data.sources.filter((source: AssistantSource) => source?.id && source?.name).slice(0, 5)
+            : undefined;
+      } else if (data.itinerary) {
+        // A newer request is on its way; the plan changed all the same, so its approval state is kept true.
+        if (data.plan?.changedBy !== "visitor_command") planAwaitingRef.current = true;
+      }
+      await afterRender();
+      realtimeCallRef.current?.markUi(performance.now() - receivedAt);
+      const planState = !itineraryRef.current?.stops.length ? "لا يوجد مسار" : planAwaitingRef.current ? "معروض ومحفوظ، بانتظار اعتماد الزائر" : "معتمد ومحفوظ";
+      return {
+        draft: data.message,
+        intent: data.intent,
+        facts: data.facts ?? null,
+        حالة_الجدول: data.proposal ? "اقتراح مفتوح ينتظر قرار الزائر؛ المسار الحالي لم يتغيّر" : data.itinerary ? `${data.plan?.changedBy === "visitor_command" ? "عُدّل بأمر الزائر؛ " : "بُني وعُرض؛ "}${planState}` : planState,
+        proposal: data.proposal ? { pending: true, id: data.proposal.id, note: stale ? "اقتراح محفوظ لكنه غير معروض لأن الزائر طلب شيئًا أحدث" : "الاقتراح ظاهر للزائر وينتظر موافقته الصريحة" } : null,
+        handoff: Boolean(data.handoff),
+        ...(stale
+          ? { الحالة_الفعلية: `${data.itinerary ? "المسار تغيّر فعلًا بهذا الطلب. " : ""}${planState}. الشاشة لم تتغيّر بهذه النتيجة.` }
+          : {}),
+        الشاشة: screenNow(),
+      };
     };
+    const next = callQueueRef.current.then(run, run);
+    callQueueRef.current = next.catch(() => undefined);
+    return next;
+  };
+
+  // show_in_app: the map, the route, the plan or one item, inside the call. It answers only after the
+  // screen really shows it, so «فتحت لك الخريطة» is never said on a guess.
+  const showInAppForCall = async ({ view, itemId }: { view: AppView; itemId?: string }, info?: { isStale: () => boolean }) => {
+    if (info?.isStale()) return { shown: false, cancelled: true, note: "الزائر طلب شيئًا أحدث." };
+    const item = resolveCallItem(itemId);
+    const startedAt = performance.now();
+    const done = async (result: Record<string, unknown>) => {
+      await afterRender();
+      realtimeCallRef.current?.markUi(performance.now() - startedAt);
+      return { ...result, الشاشة: screenNow() };
+    };
+    if (itemId && !item && view !== "back" && view !== "plan" && view !== "plan_page") {
+      return { shown: false, reason: "item_not_found", note: "العنصر المشار إليه غير موجود على الشاشة ولا في الكتالوج. اسأل الزائر أي واحد يقصد.", الشاشة: screenNow() };
+    }
+    if (view === "map") {
+      setCallStage({ kind: "map", focusId: item?.id ?? null });
+      setMapPath(null);
+      const result = await done({ view });
+      return { ...result, shown: screenRef.current.view === "map", ...(item ? { يركز_على: item.name } : {}) };
+    }
+    if (view === "directions") {
+      const nav = await startCallNav(item?.id, item?.name);
+      if (!nav.shown) {
+        const reason = nav.reason === "no_destination" ? "ما فيه وجهة محددة ولا محطة جاية؛ اسأله وين يبي يروح." : nav.reason === "superseded" ? "الزائر طلب وجهة أحدث." : "تعذر حساب الطريق الآن؛ اقترح المحاولة مرة ثانية أو زر «دلّني» في الخريطة.";
+        return done({ shown: false, view, reason: nav.reason, note: reason });
+      }
+      return done({ shown: true, view, إلى: nav.name, دقائق_المشي: nav.walkMin, من: nav.from, ملاحظة: gpsAvailable ? "الطريق محسوب من موقعه حسب الخطة، ويتحدث تلقائيًا من موقع الجهاز إذا سمح به." : "الطريق محسوب من محطته الحالية أو نقطة البداية." });
+    }
+    if (view === "plan") {
+      if (!itineraryRef.current?.stops.length) return { shown: false, view, reason: "no_plan", note: "ما عنده مسار بعد؛ اعرض عليه تبنيه.", الشاشة: screenNow() };
+      setCallStage({ kind: "plan", confirmed: !planAwaitingRef.current });
+      return done({ shown: true, view, المحطات: itineraryRef.current.stops.length, الحالة: planAwaitingRef.current ? "بانتظار اعتماد الزائر" : "معتمد" });
+    }
+    if (view === "plan_page") {
+      minimizeCall("itinerary");
+      return done({ shown: true, view, note: "صفحة «مساري» مفتوحة والمكالمة مصغّرة وشغالة." });
+    }
+    if (view === "item") {
+      if (!item) return { shown: false, view, reason: "missing_item", note: "حدد العنصر بمعرّفه من حالة الشاشة.", الشاشة: screenNow() };
+      const known = [...(callStage.kind === "cards" ? callStage.items : []), ...(callOpportunity ? [callOpportunity] : [])].find((source) => source.id === item.id);
+      const isActivity = Boolean(eventCatalog?.activities.some((entry) => entry.id === item.id));
+      const isZone = !isActivity && Boolean(eventCatalog?.zones.some((entry) => entry.id === item.id));
+      // Price, duration and age limit are the engine's facts: an item that is not already on the screen
+      // is looked up there, never filled in from memory.
+      let source: AssistantSource | undefined = known;
+      let facts: unknown = null;
+      if (!source && isActivity) {
+        try {
+          const response = await durableRequest(`/api/v1/events/${encodeURIComponent(eventSlug)}/assistant/item?id=${encodeURIComponent(item.id)}`);
+          source = response.data?.source as AssistantSource | undefined;
+          facts = response.data?.facts ?? null;
+        } catch {
+          source = undefined;
+        }
+        if (info?.isStale()) return { shown: false, cancelled: true, note: "الزائر طلب شيئًا أحدث." };
+      }
+      source ??= { id: item.id, name: item.name, kind: isActivity ? "activity" : isZone ? "zone" : "location", eligibilityKnown: false, sourceRef: `catalog/${isActivity ? "activity" : isZone ? "zone" : "route-node"}:${item.id}` };
+      setCallStage({ kind: "cards", items: [source] });
+      return done({
+        shown: true, view, العنصر: source.name,
+        ...(facts ? { facts } : source.priceSar != null ? { السعر: source.priceSar === 0 ? "مجاني" : `${source.priceSar} ريال للشخص`, ...(source.durationMin ? { المدة_بالدقائق: source.durationMin } : {}) } : {}),
+        في_مساره: Boolean(itineraryRef.current?.stops.some((stop) => stop.act_id === item.id)),
+      });
+    }
+    // back
+    const previous = callStageHistoryRef.current.pop();
+    callGoingBackRef.current = true;
+    setCallStage(previous ?? { kind: "base" });
+    return done({ shown: true, view, note: previous ? "رجع للعرض السابق." : "ما فيه عرض سابق؛ رجع لشاشة المكالمة الأساسية." });
+  };
+
+  // decline_suggestion: «لا شكرًا» is remembered by the server for this visit, and the card leaves the screen.
+  const declineSuggestionForCall = async ({ itemId }: { itemId: string }) => {
+    const item = resolveCallItem(itemId);
+    if (!item) return { recorded: false, reason: "item_not_found", الشاشة: screenNow() };
+    await durableRequest(`/api/v1/events/${encodeURIComponent(eventSlug)}/assistant/opportunity`, {
+      method: "POST",
+      body: JSON.stringify({ itemId: item.id, decision: "declined" }),
+    });
+    setCallOpportunity((current) => (current?.id === item.id ? null : current));
+    await afterRender();
+    return { recorded: true, item: item.name, note: "سُجّل الرفض ولن تُقترح مرة ثانية في هذه الزيارة.", الشاشة: screenNow() };
   };
 
   useEffect(() => {
@@ -1446,14 +1690,18 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
         // v7: the call starts knowing where the visitor is (a walkway node id, never coordinates).
         const token = await durableRequest(`/api/v1/events/${encodeURIComponent(eventSlug)}/assistant/call`, {
           method: "POST",
-          body: JSON.stringify(currentPosition() ? { position: currentPosition() } : {}),
+          // V9.1: and what the screen shows as the call opens, so the greeting never points at something
+          // that is not there.
+          body: JSON.stringify({ ...(currentPosition() ? { position: currentPosition() } : {}), screen: describeScreen(screenRef.current).slice(0, 600) }),
         });
         let handle: RealtimeCallHandle | null = null;
         const { startRealtimeCall } = await import("@/lib/realtime-call");
         handle = await startRealtimeCall({
           clientSecret: token.data.clientSecret,
           tools: {
-            ask_wanees_engine: ({ request }) => callBridgeRef.current?.ask(request) ?? Promise.resolve({ error: "unavailable" }),
+            ask_wanees_engine: ({ request, itemId }, info) => callBridgeRef.current?.ask(request, itemId, info) ?? Promise.resolve({ error: "unavailable" }),
+            show_in_app: (args, info) => callBridgeRef.current?.show(args, info) ?? Promise.resolve({ shown: false, error: "unavailable" }),
+            decline_suggestion: (args) => callBridgeRef.current?.decline(args) ?? Promise.resolve({ error: "unavailable" }),
             respond_to_proposal: ({ decision }) => callBridgeRef.current?.decide(decision) ?? Promise.resolve({ error: "unavailable" }),
             confirm_plan: () => callBridgeRef.current?.confirm() ?? Promise.resolve({ error: "unavailable" }),
             note_stop_feedback: (args) => callBridgeRef.current?.feedback(args) ?? Promise.resolve({ error: "unavailable" }),
@@ -1469,6 +1717,8 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
             if (turn.role === "assistant") { callOptionsRef.current = undefined; callUiRef.current = null; callPlanRef.current = null; }
             setMessages((m) => [...m, turn.role === "visitor" ? { role: "user", text: turn.text } : { role: "agent", text: turn.text, options, ui, plan }]);
           },
+          // The visitor spoke over WANEES: anything still waiting in the queue is no longer wanted.
+          onBargeIn: () => { callRequestSeqRef.current += 1; setCallWorking(false); },
           onEnd: (reason) => {
             if (!handle || realtimeCallRef.current !== handle) return;
             realtimeCallRef.current = null;
@@ -1529,9 +1779,13 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
       createRecognition: () => new Recognition(),
       // Through a ref: the call outlives this render, and a spoken yes must see what the screen shows now.
       requestReply: (text) => sendChatRef.current(text, true),
-      speak(text, done, failed) {
+      speak(text, done, failed, locale) {
         const utterance = new SpeechSynthesisUtterance(text.replace(/[«»]/g, ""));
-        utterance.lang = "ar-SA";
+        // V9.1 fallback: Saudi Arabic by default, the visitor's language when they switch, and the installed
+        // voice closest to WANEES's own (a male voice) where the browser has one.
+        utterance.lang = locale;
+        const voice = pickSpeechVoice(window.speechSynthesis.getVoices(), locale);
+        if (voice) utterance.voice = voice;
         utterance.rate = 0.96;
         utterance.volume = speakerMutedRef.current ? 0 : 1;
         // Where the browser reports word boundaries the screen follows the voice word by word; where it
@@ -1554,6 +1808,37 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
       // A change that needs the visitor's yes stays inside the call: the proposal is on the call screen
       // with its two buttons, and the call resumes with one tap after they answer.
       onReview: () => setVoiceState("paused"),
+      // V9.1 barge-in for the fallback: while WANEES speaks, the microphone level is watched (nothing is
+      // recorded or sent) and the voice stops when the visitor starts talking. iOS routes speech to the
+      // earpiece while a microphone is open, so there the «تكلّم الآن» button does the same job.
+      watchInterruption: /iPad|iPhone|iPod/.test(navigator.userAgent) || !navigator.mediaDevices?.getUserMedia ? undefined : (interrupt) => {
+        let stopped = false;
+        let stream: MediaStream | null = null;
+        let context: AudioContext | null = null;
+        let frame = 0;
+        navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false } }).then((media) => {
+          if (stopped) { media.getTracks().forEach((track) => track.stop()); return; }
+          stream = media;
+          const Ctor = window.AudioContext ?? (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          context = Ctor ? new Ctor() : null;
+          const meter = context ? createAudioMeter(context, media) : null;
+          if (!meter) return;
+          const detector = createSpeechOnsetDetector();
+          const tick = () => {
+            if (stopped) return;
+            if (detector.push(meter.level(), performance.now())) { interrupt(); return; }
+            frame = requestAnimationFrame(tick);
+          };
+          tick();
+        }).catch(() => undefined);
+        // The microphone is released before speech recognition takes it for the next turn.
+        return () => {
+          stopped = true;
+          cancelAnimationFrame(frame);
+          stream?.getTracks().forEach((track) => track.stop());
+          void context?.close().catch(() => undefined);
+        };
+      },
     });
     voiceCallRef.current = call;
     setVoiceMode("browser");
@@ -1672,6 +1957,8 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
 
   callBridgeRef.current = {
     ask: askEngineForCall,
+    show: showInAppForCall,
+    decline: declineSuggestionForCall,
     confirm: confirmPlanInCall,
     feedback: noteStopFeedbackForCall,
     decide: async (decision) => {
@@ -2402,12 +2689,60 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
         canSimulate: Boolean(callRoute && callRoute.pathNodes.length > 1 && !airGuide && map2dEnabled),
       };
     }
+    if (callStage.kind === "map") {
+      const focused = callStage.focusId
+        ? eventCatalog?.activities.find((activity) => activity.id === callStage.focusId)?.name ?? eventCatalog?.zones.find((zone) => zone.id === callStage.focusId)?.name ?? null
+        : null;
+      return { kind: "map", focusName: focused };
+    }
     if (callStage.kind === "plan" && it?.stops.length) {
       const stops = it.stops.map((stop, index) => callStop(stop, index));
-      return { kind: "plan", stops, focus: spokenFocus(stops.map((stop) => stop.name)), confirmed: callStage.confirmed, busy: callConfirmBusy };
+      // V9.1: the suggestion WANEES made sits under the plan it belongs to, with its reason and an add button.
+      const suggestion = callOpportunity && !it.stops.some((stop) => stop.act_id === callOpportunity.id)
+        ? { ...callCard(callOpportunity), description: [callOpportunity.opportunity?.offering ? `فيه ${callOpportunity.opportunity.offering.name}` : null, ...(callOpportunity.reasons ?? []).slice(0, 2)].filter(Boolean).join("، ") || undefined }
+        : null;
+      return { kind: "plan", stops, focus: spokenFocus(stops.map((stop) => stop.name)), confirmed: callStage.confirmed, busy: callConfirmBusy, opportunity: suggestion };
     }
     return { kind: "base" };
   })();
+
+  // V9.1 — the real screen state, rebuilt on every render from the same values the screen is drawn from.
+  const screenDescriptor: ScreenDescriptor = (() => {
+    const planState = !it?.stops.length ? "none" as const : planAwaitingRef.current ? "awaiting_approval" as const : "approved" as const;
+    const upcoming = it?.stops.find((stop) => stop.end > now) ?? null;
+    const plan = { state: planState, stops: it?.stops.length ?? 0, nextId: upcoming?.act_id ?? null, nextName: upcoming?.name ?? null };
+    const tabNames: Record<string, string> = { assistant: "المحادثة", itinerary: "مساري", map: "الخريطة", me: "حسابي" };
+    const minimizedOn = voiceOpen && callMinimized ? tabNames[selectedTab] ?? selectedTab : null;
+    const factsNote = (card: CallCard) => [...card.facts.map((fact) => fact.text), card.inPlan ? "في مساره" : null].filter(Boolean).join("، ");
+    const proposal = replanProposal ? {
+      id: replanProposal.id,
+      added: (replanProposal.diff.added ?? []).map((item) => item.name),
+      removed: (replanProposal.diff.removed ?? []).map((item) => item.name),
+      moved: (replanProposal.diff.moved ?? []).map((item) => item.name),
+    } : null;
+    if (callView.kind === "edit") return { view: "proposal", items: callView.stops.map((stop) => ({ id: stop.actId, name: stop.name, note: stop.change === "added" ? "جديدة" : stop.change === "removed" ? "تُشال" : stop.change === "moved" ? "تغيّر وقتها" : stop.time })), plan, proposal, minimizedOn };
+    if (callView.kind === "cards" || callView.kind === "compare") {
+      const cards = callView.cards as CallCard[];
+      return { view: callView.kind, items: cards.map((card) => ({ id: card.id, name: card.name, note: factsNote(card) })), selectedId: cards[Math.max(0, callView.focus)]?.id ?? null, plan, proposal, minimizedOn };
+    }
+    if (callView.kind === "plan") {
+      return {
+        view: "plan",
+        items: callView.stops.map((stop) => ({ id: stop.actId, name: stop.name, note: `${stop.time}${stop.state === "past" ? "، انتهت" : stop.state === "current" ? "، جارية الآن" : stop.state === "next" ? "، الجاية" : ""}` })),
+        plan, proposal, minimizedOn,
+        opportunity: callView.opportunity ? { id: callView.opportunity.id, name: callView.opportunity.name, note: [callView.opportunity.description, factsNote(callView.opportunity)].filter(Boolean).join("؛ ") } : null,
+      };
+    }
+    if (callView.kind === "nav" && callStage.kind === "nav") {
+      return {
+        view: "directions", plan, proposal, minimizedOn,
+        directions: { toId: callStage.targetId, toName: callView.targetName, walkMin: callView.walkMin, from: callRoute?.origin.name ?? "موقعه حسب الخطة", live: Boolean(airGuide), arrived: callView.arrived, loading: callView.busy && !callRoute },
+      };
+    }
+    return { view: callView.kind === "map" ? "map" : callView.kind === "saved" ? "saved" : callView.kind === "planning" ? "planning" : "base", plan, proposal, minimizedOn };
+  })();
+  screenRef.current = screenDescriptor;
+  screenTextRef.current = describeScreen(screenDescriptor);
 
   return (
     <main className="container visitor-plan" data-wide={wideLayout}>
@@ -2749,7 +3084,16 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
             map={callStage.kind === "nav"
               ? <VenueGeoMap stops={it?.stops ?? []} eventSlug={eventSlug} focusId={!mapPath ? callStage.targetId : null} path={mapPath}
                   me={airGuide ? { x: airGuide.x, y: airGuide.y, target: airGuide.target, heading: airGuide.heading ?? null, accuracyM: airGuide.accuracyM ?? null } : null} crowd={liveCrowd} />
-              : null}
+              : callStage.kind === "map"
+                // «ورني الخريطة»: the app's own venue map, inside the call, with the visitor's stops on it.
+                ? <VenueGeoMap stops={it?.stops ?? []} eventSlug={eventSlug} focusId={callStage.focusId} path={null} me={null} crowd={liveCrowd} />
+                : null}
+            onInterrupt={voiceMode === "browser" && voiceState === "speaking" ? () => { voiceCallRef.current?.interrupt(); } : null}
+            onDismissOpportunity={(card) => {
+              setCallOpportunity(null);
+              // The same memory the voice uses: a refused suggestion is not offered again.
+              void durableRequest(`/api/v1/events/${encodeURIComponent(eventSlug)}/assistant/opportunity`, { method: "POST", body: JSON.stringify({ itemId: card.id, decision: "declined" }) }).catch(() => undefined);
+            }}
             onStart={() => void startVoice()}
             onEnd={closeVoice}
             onMute={voiceMode === "realtime" ? () => {
@@ -2775,7 +3119,7 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
             }}
             onStop={isPitch ? null : (stop) => void startCallNav(stop.actId, stop.name)}
             onSimulate={() => { if (callRoute) showDirectionsOnMap(callRoute, { fix: null, simulate: true, inCall: true }); }}
-            onConfirmPlan={() => void confirmPlanInCall().then((result) => { if (result.saved) realtimeCallRef.current?.notify("أضفت لك الخطة بصفحة جدولك، وتقدر تعدل عليها بأي وقت."); })}
+            onConfirmPlan={() => void confirmPlanInCall().then((result) => { if (result.saved) realtimeCallRef.current?.notify("الزائر اعتمد الجدول من زر الشاشة وتم حفظه. أكّد له بجملة قصيرة."); })}
             onOpenPlan={() => minimizeCall("itinerary")}
             onProposal={(decision) => void resolveReplanProposal(decision)}
           />

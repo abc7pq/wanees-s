@@ -199,6 +199,13 @@ Fields:
 - tag_suggestions (tags suggested from the name and description; never used for matching until an
   organizer approves them through `approveTags`, or drops them with `rejectTags`; at most 20)
 - highlights_ar, highlights_en (short published highlights such as «جديد 2026», at most 20 each)
+- offerings (V9.1, optional JSON array, at most 12, checked by `Activity_offerings_array_check` and by
+  `packages/engine/src/offerings.ts`): what is sold or offered inside the activity (`id`, `name`, `kind` =
+  product | dish | drink | dessert | shop | experience, optional `price`, `description`, `tags`, and
+  `trending` with a required `trend_note` saying what the claim rests on). Organizer-supplied only; a new
+  catalog version copies it. The Boulevard World catalog publishes none; the fictional sample festival has a few.
+- trending (V9.1, boolean, default false): the organizer's mark on a whole activity. WANEES never sets it.
+  Rollback of both columns: see `prisma/migrations/20261129090000_activity_offerings/migration.sql`.
 - entrance_node_key (optional; the stable key of an open route node in the same version and zone. Directions
   and «حولي» end at it instead of the zone centre. Organizers pick it in the catalog editor; the API refuses a
   node from another zone or a closed one. A new version copies it. Rollback: drop the column, nothing refers to it.)
@@ -572,6 +579,8 @@ If enabled after a separate privacy decision:
 Full transcripts must not become the default data path.
 
 The assistant context is deliberately separate from conversation turns. It contains only expiring catalog references (`lastSearchIds`, `lastLocationIds`, and an optional `lastSuggestedActivityId`) and is cleared after 24 hours.
+
+V9.1 adds three more keys of the same kind to that JSON (no migration; older contexts read as empty): `declinedOpportunityIds` (suggestions the visitor refused in this visit, never offered again), `offeredOpportunityIds` (suggestions already made once, not pushed again unless the visitor asks) and `lastOpportunityId` (the suggestion waiting for an answer, cleared by the next message). Activity ids only.
 
 ### visitor_handoffs
 

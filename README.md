@@ -148,6 +148,7 @@ On Windows PowerShell, set the variables first: `$env:DATABASE_URL="..."; npm ru
 | Architecture boundaries · OpenAPI contract | `npm run test:architecture` · `npm run test:contract` |
 | Database: schema, seed, retention, encrypted backup and restore | `npm run db:smoke` · `npm run test:retention` · `npm run db:backup && npm run db:restore-smoke` |
 | Full HTTP flow · the presentation story end to end | `npm run test:http` · `npm run test:deck-story` |
+| Wanees V9.1 conversation tests (suggestions without interrogation, remaining resources, one data-backed opportunity, screen references, reorder, «تمام» that changes nothing, safety, role) | `npm run test:v91 -- http://127.0.0.1:3100 sample-festival` (details: `docs/WANEES_V9_1.md`) |
 | Browser suite on Chromium, Firefox and WebKit, light and dark | `npm run test:ui` (needs a throwaway `WANEES_UI_DATABASE_URL`) |
 | README screenshots | `node --env-file=admin/.env.local scripts/capture-screens.mjs` |
 

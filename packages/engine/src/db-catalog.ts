@@ -1,4 +1,5 @@
 import { PITCH_EVENT_SLUG, PITCH_ORGANIZATION_SLUG, type VenueNavigation } from "../../contracts/src/index.ts";
+import { readOfferings } from "./offerings.ts";
 import type { Activity, Catalog, Schedule, Zone, Location, RouteGraph } from "./types.ts";
 import { prisma } from "./prisma.ts";
 
@@ -239,6 +240,9 @@ function mapCatalog(event: Omit<CatalogEventRow, "publishedCatalogVersion">, ver
       description: activity.descriptionAr ?? undefined,
       description_en: activity.descriptionEn ?? undefined,
       highlights: activity.highlightsAr.length ? activity.highlightsAr : undefined,
+      // V9.1: offerings and the organizer's «trending» mark; absent when the organizer published none.
+      ...(readOfferings(activity.offerings).length ? { offerings: readOfferings(activity.offerings) } : {}),
+      ...(activity.trending ? { trending: true } : {}),
       moods: activity.moods,
       ...(activity.entranceNodeKey ? { entrance_node: activity.entranceNodeKey } : {}),
       popularity: activity.popularityWeight,

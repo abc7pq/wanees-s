@@ -240,3 +240,26 @@ dialog.visitor-dialog.bottom-sheet.call-dialog {
 }
 
 .vc-status, .vc-heard, .vc-hero .vc-wave { animation: vc-in 0.35s ease both; }
+
+/* ---------- V9.1 ---------- */
+/* «ورني الخريطة»: the app's own venue map takes the screen, like guidance, with the call floating on it */
+.vc[data-stage="map"] .vc-stage { position: static; justify-content: flex-start; }
+.vc[data-stage="map"] .vc-top { margin-top: calc(-1 * max(10px, env(safe-area-inset-top))); padding-top: calc(2px + max(10px, env(safe-area-inset-top))); background: linear-gradient(180deg, #6a4fe0 0%, rgba(106, 79, 224, 0.82) 55%, rgba(106, 79, 224, 0) 100%); position: relative; z-index: 2; }
+.vc[data-stage="map"] .vc-foot { position: relative; z-index: 2; background: linear-gradient(180deg, rgba(244, 241, 255, 0) 0, rgba(244, 241, 255, 0.92) 34%, #f4f1ff 100%); padding-top: 18px; }
+.vc[data-stage="map"] .vc-note { display: none; }
+
+/* one suggestion from WANEES under the plan it belongs to: a card with its reason, add, and «لا شكرًا» */
+.vc-opportunity { display: grid; grid-template-columns: 54px minmax(0, 1fr) auto; align-items: center; gap: 10px; flex: none; padding: 8px 10px; border-radius: 18px; background: #fff; border: 1.5px dashed rgba(122, 63, 230, 0.45); box-shadow: 0 4px 14px rgba(74, 40, 160, 0.1); animation: vc-rise 0.4s ease both; }
+.vc-opportunity .activity-art { width: 54px; aspect-ratio: 1; border-radius: 14px; }
+.vc-opportunity-text { display: grid; gap: 1px; min-width: 0; }
+.vc-opportunity-text > small:first-child { color: var(--vc-violet); font-size: 11.5px; font-weight: 700; }
+.vc-opportunity-text b { font-size: 14.5px; color: var(--vc-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vc-opportunity-why { color: var(--vc-ink-2); font-size: 12px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.vc-opportunity .vc-facts { justify-content: flex-start; gap: 4px 10px; margin-top: 2px; }
+.vc-opportunity .vc-facts > span { flex-direction: row; gap: 4px; font-size: 11.5px; }
+.vc-opportunity-actions { display: grid; gap: 6px; }
+.vc-opportunity .vc-chip { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 34px; padding: 4px 12px; white-space: nowrap; color: var(--vc-violet-deep); border-color: rgba(122, 63, 230, 0.4); }
+.vc-opportunity .vc-chip.is-primary { background: var(--vc-violet); border-color: var(--vc-violet); color: #fff; }
+
+/* the fallback voice: one tap stops WANEES and listens */
+.vc-interrupt { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 4px 14px; background: #fff; color: var(--vc-violet-deep); border-color: rgba(122, 63, 230, 0.4); }

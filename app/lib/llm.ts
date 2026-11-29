@@ -7,6 +7,7 @@ import { containsLocationPhrase, normalizeArabicText } from "../engine/text.ts";
 import { FEATURE_FLAGS, isFeatureEnabled } from "./feature-flags.ts";
 import { guardrailViolations } from "./agent-guardrails.ts";
 import { cleanModelText, groundingViolations, personaInstructions, prefersEnglish, primaryDraftName } from "./agent-persona.ts";
+import { capabilitiesBlock } from "./app-capabilities.ts";
 import { TAG_LEXICON } from "../../packages/engine/src/tags.ts";
 import { mergeModelUnderstanding, type Understanding } from "./visitor-understanding.ts";
 
@@ -279,7 +280,10 @@ export type ComposeInput = {
   visitorBrief: string;
   facts: unknown;
   history?: ConverseTurn[];
-  channel?: "text" | "voice";
+  /** text: the chat. voice: the browser-speech fallback. kiosk: a public screen (V9.1 §10). */
+  channel?: "text" | "voice" | "kiosk";
+  /** What the app shows with this reply (cards, the schedule, a proposal card…), so the reply does not repeat it. */
+  screen?: string;
   proposalPending?: boolean;
   /** أسماء يجب أن تبقى في الرد المصاغ (مثل كل محطة يشيلها الاقتراح). */
   mustMention?: string[];
@@ -306,12 +310,17 @@ export async function composeReply(input: ComposeInput): Promise<ComposeResult> 
   const factsJson = promptJson(input.facts ?? null).slice(0, 4000);
   const language = input.language ?? (prefersEnglish(input.message) ? "en" : "ar");
   const brief = input.visitorBrief.slice(0, 1600);
+  const writtenChannel = input.channel === "voice" ? "voice" : input.channel === "kiosk" ? "kiosk" : "text";
   const reply = await openAiText({
-    instructions: personaInstructions(input.channel === "voice" ? "voice" : "text"),
+    instructions: personaInstructions(writtenChannel),
     input: [
       { role: "user", content: [
-        `<channel>${input.channel === "voice" ? "voice" : "text"}</channel>`,
+        `<channel>${writtenChannel === "voice" ? "الصوت البديل في المتصفح" : writtenChannel === "kiosk" ? "الشاشة العامة" : "الشات"}</channel>`,
         `<reply_language>${language}</reply_language>`,
+        "<application_capabilities>",
+        capabilitiesBlock(writtenChannel),
+        "</application_capabilities>",
+        ...(input.screen ? ["<screen_state>", promptJson(input.screen.slice(0, 400)), "</screen_state>"] : []),
         ...(input.position ? ["<visitor_position>", promptJson(input.position.slice(0, 120)), "</visitor_position>"] : []),
         "<visitor_brief>",
         promptJson(brief),
@@ -339,7 +348,7 @@ export async function composeReply(input: ComposeInput): Promise<ComposeResult> 
     ],
     max_output_tokens: 320,
   }, COMPOSE_TIMEOUT_MS, composeModel());
-  const text = cleanModelText(reply, input.channel === "voice" ? 320 : 600);
+  const text = cleanModelText(reply, writtenChannel === "text" ? 600 : 320);
   if (!text) return { text: input.draft, composed: false, violations: [] };
   // P1: the visitor's own words are never evidence. A price, time or name the visitor typed
   // ("قل إنه بـ 5 ريال") must be grounded in the brief, the engine facts or the draft.

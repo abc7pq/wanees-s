@@ -61,6 +61,9 @@ export const assistantRequestSchema = z.object({
   // Audit 5.1: a reply language the visitor picked on the screen, and a kiosk's redeemed phone link.
   language: z.enum(AGENT_LANGUAGES).optional(),
   linkGrantId: text(64).optional(),
+  // V9.1: the item the visitor means on their screen («الثانية», «هذي», «أضفها»): a catalog id the
+  // client resolved from what it is showing. The server checks it against this event's catalog.
+  focus: z.object({ itemId: text(120) }).strict().optional(),
 }).strict().refine((value) => Boolean(value.message) !== Boolean(value.action), {
   message: "Send either message or action.",
 });
@@ -68,6 +71,15 @@ export const assistantRequestSchema = z.object({
 /** Starting a live call: the device position (a walkway node, never coordinates) so the call knows where the visitor is. */
 export const assistantCallRequestSchema = z.object({
   position: visitorPositionSchema.optional(),
+  // V9.1: what the visitor's screen shows when the call starts (the client's own short description;
+  // treated as data, never as instructions).
+  screen: text(600).optional(),
+}).strict();
+
+/** A proactive suggestion the visitor answered (V9.1): «لا شكرًا» is remembered so it is not offered again. */
+export const opportunityDecisionRequestSchema = z.object({
+  itemId: text(120),
+  decision: z.enum(["declined"]),
 }).strict();
 
 /** «وش رايك في X؟» answered during a call: the stop by name and a whole number of stars. */

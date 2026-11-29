@@ -70,6 +70,15 @@ does go to the SMS provider (Twilio Verify) to deliver and check the code.
 
 ## Voice call
 
+V9.1 note: the call's instructions are now built as separate context blocks (`buildCallInstructions` in
+`app/lib/realtime-session.ts`, values from `app/lib/agent-context.ts`): who the visitor is with, where they
+are, the visit's time and budget, the route with its stable catalog ids, the time and budget left, the
+app's capabilities, the suggestions the engine found, the stop ratings and refused suggestions (activity
+names), and what the screen shows. During the call, each tool result and each change the visitor makes on
+the screen sends a short `<screen_state>` text (view name, catalog ids and published names of the items
+shown, route state). None of this contains a name, a phone number, an email or coordinates. The voice is
+OpenAI's `cedar`.
+
 `createRealtimeClientSecret` (`app/lib/realtime-session.ts:70`) opens a
 Realtime session with:
 

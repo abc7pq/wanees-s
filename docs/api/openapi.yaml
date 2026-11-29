@@ -1144,8 +1144,15 @@ paths:
       summary: Send a message to the visitor assistant
       description: |
         The assistant resolves intent and executes deterministic event tools. Itinerary changes
-        (build, shorten, remove, add, swap) return a 15-minute proposal and never replace an
+        (build, shorten, remove, add, swap, move) return a 15-minute proposal and never replace an
         existing active itinerary until the visitor accepts it through the replan endpoint.
+        One exception (Wanees V9.1), for the spoken channels only (`call` and `voice`): a direct
+        command (`add`, `remove`, `move`, or a `swap` whose replacement the visitor named) is the
+        visitor's own decision and is applied at once when the engine's result is exactly what was
+        asked (`plan.changedBy = visitor_command`). A change the engine had to choose stays a proposal,
+        and so does every change made from the chat.
+        With a plan built or re-built, the reply also carries the time and budget left (`resources`)
+        and at most one data-backed suggestion (`opportunity`); a refused suggestion is not offered again.
         Conversation turns are redacted and expire after 24 hours.
         When the request cannot be handled it can open a handoff record (`handoff.status = OPEN`).
         Rate limit: **20 requests/minute** per session (LLM path only when the adapter flag is on).
@@ -1180,6 +1187,18 @@ paths:
                     A kiosk's redeemed phone link. Questions about the plan («وش محطتي الجاية؟») are answered from the
                     phone's visit with `linked.scope = read`; a change is refused the same way; 410 LINK_ENDED when
                     the link is over. Other questions use the kiosk's own visit.
+                focus:
+                  type: object
+                  additionalProperties: false
+                  required: [itemId]
+                  description: |
+                    The item the visitor means on their screen («الثانية», «هذي», «كيف أروح له؟»): a catalog id
+                    (activity, service location or zone) the client resolved from what it shows. Checked against
+                    this event's catalog; an unknown id is ignored and changes nothing.
+                  properties:
+                    itemId:
+                      type: string
+                      maxLength: 120
                 channel:
                   type: string
                   enum: [text, voice, call]
@@ -1272,6 +1291,12 @@ paths:
               properties:
                 position:
                   $ref: '#/components/schemas/VisitorPosition'
+                screen:
+                  type: string
+                  maxLength: 600
+                  description: |
+                    What the visitor's screen shows as the call opens (the client's own short description).
+                    It reaches the model as `<screen_state>` data, never as instructions.
       responses:
         '200':
           description: Ephemeral call credentials (Cache-Control no-store).
@@ -1357,6 +1382,115 @@ paths:
                         type: string
                       rating:
                         type: integer
+                  meta:
+                    $ref: '#/components/schemas/Meta'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/SessionTokenRequired'
+        '404':
+          $ref: '#/components/responses/SessionNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /api/v1/events/{eventSlug}/assistant/opportunity:
+    parameters:
+      - $ref: '#/components/parameters/EventSlug'
+    post:
+      tags: [Assistant]
+      operationId: answerOpportunity
+      summary: Record that the visitor refused a suggestion WANEES made
+      description: |
+        «لا شكرًا» on a proactive suggestion (the `decline_suggestion` call tool, or the button on its
+        card). The activity id is kept in the visit's temporary assistant context (24 hours) so the
+        suggestion is not offered again. The itinerary is not changed and no text is stored.
+      security:
+        - visitorSession: []
+        - visitorCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [itemId, decision]
+              properties:
+                itemId:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+                decision:
+                  type: string
+                  enum: [declined]
+      responses:
+        '200':
+          description: The refusal was recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: object
+                    required: [recorded, activity, decision]
+                    properties:
+                      recorded:
+                        type: boolean
+                      activity:
+                        type: string
+                      decision:
+                        type: string
+                  meta:
+                    $ref: '#/components/schemas/Meta'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/SessionTokenRequired'
+        '404':
+          $ref: '#/components/responses/SessionNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /api/v1/events/{eventSlug}/assistant/item:
+    parameters:
+      - $ref: '#/components/parameters/EventSlug'
+    get:
+      tags: [Assistant]
+      operationId: getAssistantItem
+      summary: Read one catalog item for its card in the call
+      description: |
+        «ورني هذي»: the published facts of one activity (price, duration, age limit, description, and
+        what is sold inside it when the organizer published offerings). Read-only: no conversation turn
+        is recorded and nothing changes.
+      security:
+        - visitorSession: []
+        - visitorCookie: []
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            maxLength: 120
+      responses:
+        '200':
+          description: The item and the compact facts the voice may say.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: object
+                    required: [source, facts]
+                    properties:
+                      source:
+                        type: object
+                        additionalProperties: true
+                      facts:
+                        type: object
+                        additionalProperties: true
                   meta:
                     $ref: '#/components/schemas/Meta'
         '400':
@@ -2890,7 +3024,7 @@ components:
           description: Only present for `channel = call`.
         intent:
           type: string
-          enum: [build, search, location, status, crowd, explain, help, shorten, remove, swap, add, chat, faq, profile, schedule, alternatives, rest, unknown]
+          enum: [build, search, location, status, crowd, explain, help, shorten, remove, swap, add, move, opportunity, chat, faq, profile, schedule, alternatives, rest, unknown]
         tool:
           type: string
           nullable: true
@@ -2993,6 +3127,47 @@ components:
             question:
               type: string
               nullable: true
+            implied:
+              type: string
+              enum: [livelier, cheaper, closer, nearby]
+              description: >-
+                Present when a complaint or a hint was read as a request («المطعم غالي» → cheaper,
+                «عيالي طفشوا» → livelier, «بعيد» → closer, «وين أقرب شي للعيال؟» → nearby). Never stored
+                as a fact about the visitor.
+        plan:
+          type: object
+          description: >-
+            The state of the route after this reply. `saved` is the visitor's active route in the
+            database (a first plan, or a change applied at once); a proposal is separate and waits for
+            the visitor.
+          required: [status, changedBy]
+          properties:
+            status:
+              type: string
+              enum: [none, unchanged, saved, proposal_pending]
+            changedBy:
+              type: string
+              nullable: true
+              enum: [engine, visitor_command, null]
+        resources:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: >-
+            Time and budget left after the route, by the engine's numbers: `freeMinutes`,
+            `largestGapMinutes`, `budgetLeftSar` (null with no budget), `plannedCostSar` for the group,
+            `partyKnown` (false while the head count was not said: costs are then per person, a
+            conditional estimate), `costIsEstimate`, `walkMinutes`, `waitMinutes`.
+        opportunity:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: >-
+            At most one suggestion on the visitor's route, with reasons taken from the catalog and the
+            route (a meal the route lacks, an organizer-set trending offering, a named interest, a show
+            about to start, a wait worth filling). An activity source with an `opportunity` object
+            (`kind`, `offering`, `groupCostSar`, `extraWalkMin`, `startsAt`, `beforeStopName`,
+            `trending`). It is never applied without the visitor's yes.
 
     ConversationTurn:
       type: object

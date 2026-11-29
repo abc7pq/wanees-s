@@ -6,6 +6,7 @@ import { authorizeEventRequest } from "@/lib/catalog-auth";
 import { enforceAdminRateLimit, isSameOrigin } from "@/lib/request-security";
 import { withAdminApiContract } from "@/lib/api-response";
 import { parseActivityTags } from "@wanees/engine/content-rules";
+import { parseOfferings } from "@wanees/engine/offerings";
 import { reviewTagSuggestions, suggestActivityTags } from "@/lib/activity-content";
 
 export const dynamic = "force-dynamic";
@@ -47,6 +48,12 @@ export const PATCH = withAdminApiContract(async function PATCH(request: Request,
     data.tags = parsedTags.tags;
   }
   if (Array.isArray(body.highlightsAr) && body.highlightsAr.every((item) => typeof item === "string")) data.highlightsAr = body.highlightsAr.map((item) => item.trim().slice(0, 80)).filter(Boolean).slice(0, 5);
+  if (body.offerings !== undefined) {
+    const parsedOfferings = parseOfferings(body.offerings);
+    if (!parsedOfferings.ok) return errorResponse("INVALID_OFFERINGS", `قائمة المنتجات والعروض غير صالحة: ${parsedOfferings.error}.`, 400);
+    data.offerings = parsedOfferings.offerings as unknown as object[];
+  }
+  if (typeof body.trending === "boolean") data.trending = body.trending;
   const approveTags = Array.isArray(body.approveTags) ? body.approveTags.filter((item): item is string => typeof item === "string") : null;
   const rejectTags = Array.isArray(body.rejectTags) ? body.rejectTags.filter((item): item is string => typeof item === "string") : null;
   if (typeof body.durationMin === "number" && Number.isInteger(body.durationMin) && body.durationMin > 0 && body.durationMin <= 1440) data.durationMin = body.durationMin;

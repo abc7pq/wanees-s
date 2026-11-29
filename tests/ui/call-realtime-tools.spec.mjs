@@ -1,0 +1,266 @@
+import { expect, test } from "@playwright/test";
+
+// Wanees V9.1 — the live call's tools, through the real page and the real engine, with no model key.
+// The realtime transport is replaced by a scripted one: the test plays the model's side of the wire (it
+// makes the tool calls a model would make and speaks over WANEES like a visitor would), and everything
+// from there on is the product: the call controller, the page's bridge to the app, the engine, the screen.
+// It checks what the brief asks for: every visual function works from inside the call, the model is told
+// what the screen really shows (with stable ids), references such as «الثانية» resolve to the right item,
+// nothing is reported as shown or saved before it is, an interruption stops the reply, and an old result
+// never overwrites a newer screen.
+const visitor = process.env.WANEES_BASE_URL ?? "http://127.0.0.1:3100";
+const slug = "sample-festival";
+
+async function scriptedRealtime(page) {
+  const started = { body: null };
+  await page.addInitScript(() => {
+    const rt = (window.__rt = { sent: [], channel: null });
+    class FakeChannel {
+      constructor() { this.readyState = "connecting"; rt.channel = this; }
+      send(data) { rt.sent.push(JSON.parse(data)); }
+      close() { this.readyState = "closed"; }
+    }
+    class FakePeer {
+      constructor() { this.connectionState = "new"; }
+      createDataChannel() { return new FakeChannel(); }
+      addTrack() {}
+      async createOffer() { return { type: "offer", sdp: "v=0" }; }
+      async setLocalDescription() {}
+      async setRemoteDescription() { setTimeout(() => { rt.channel.readyState = "open"; rt.channel.onopen?.(); }, 0); }
+      close() {}
+    }
+    window.RTCPeerConnection = FakePeer;
+    const silence = () => ({ getTracks: () => [], getAudioTracks: () => [] });
+    Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia: async () => silence(), enumerateDevices: async () => [] }, configurable: true });
+    rt.emit = (event) => rt.channel.onmessage({ data: JSON.stringify(event) });
+    rt.output = async (id) => {
+      for (let attempt = 0; attempt < 600; attempt += 1) {
+        const found = rt.sent.find((event) => event.type === "conversation.item.create" && event.item?.call_id === id);
+        if (found) return JSON.parse(found.item.output);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw new Error(`no output for ${id}`);
+    };
+    // One tool call, as the model makes it: a finished response whose output is a function call.
+    rt.begin = (name, args) => {
+      const id = `call_${rt.sent.length}_${Math.random().toString(36).slice(2, 8)}`;
+      rt.emit({ type: "response.created" });
+      rt.emit({ type: "response.done", response: { status: "completed", output: [{ type: "function_call", name, call_id: id, status: "completed", arguments: JSON.stringify(args ?? {}) }] } });
+      return id;
+    };
+    rt.call = (name, args) => rt.output(rt.begin(name, args));
+  });
+  await page.route("**/assistant/call", async (route) => {
+    started.body = route.request().postDataJSON();
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: { clientSecret: "scripted", expiresAt: 0, model: "scripted", greeting: "", callCount: 1 } }) });
+  });
+  await page.route("https://api.openai.com/v1/realtime/calls", (route) => route.fulfill({ status: 200, contentType: "application/sdp", body: "v=0" }));
+  return started;
+}
+
+const tool = (page, name, args) => page.evaluate(([toolName, toolArgs]) => window.__rt.call(toolName, toolArgs), [name, args ?? {}]);
+const sent = (page) => page.evaluate(() => window.__rt.sent);
+const storedPlan = (page) => page.evaluate(async (event) => {
+  const response = await fetch(`/api/v1/events/${event}/itinerary`, { credentials: "same-origin" });
+  return response.ok ? (await response.json()).data?.itinerary ?? null : null;
+}, slug);
+
+async function openCall(page) {
+  const started = await scriptedRealtime(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${visitor}/e/${slug}`);
+  const open = page.getByRole("button", { name: /^مكالمة مع ونيس/ });
+  await expect(open).toBeEnabled();
+  await open.click();
+  const call = page.getByRole("dialog", { name: "محادثة صوتية مع ونيس" });
+  await call.getByRole("button", { name: "ابدأ المكالمة" }).click();
+  await page.waitForFunction(() => window.__rt?.sent.some((event) => event.type === "response.create"), null, { timeout: 30_000 });
+  // The greeting is spoken and ends.
+  await page.evaluate(() => { window.__rt.emit({ type: "response.created" }); window.__rt.emit({ type: "response.done", response: { status: "completed", output: [] } }); });
+  return { call, started };
+}
+
+test("the call shows, opens, adds and confirms through the app, and tells the model what is really on the screen", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { call, started } = await openCall(page);
+  await expect(call.getByRole("status").first()).toContainText(/أستمع لك|ونيس يتكلم|أفهم طلبك/);
+
+  // The call starts with the real screen state, so the greeting never points at something that is not there.
+  expect(started.body.screen).toContain("شاشة المكالمة الأساسية");
+  expect(started.body.screen).toContain("الجدول: لا يوجد مسار بعد");
+
+  // «تمام» with nothing to approve: nothing is saved, and nothing is claimed.
+  const early = await tool(page, "confirm_plan");
+  expect(early.saved).toBe(false);
+  expect(early.reason).toBe("no_plan");
+  await expect(call.getByText("تمت إضافة خطتكم إلى مساري")).toHaveCount(0);
+  expect((await tool(page, "show_in_app", { view: "plan" })).shown).toBe(false);
+
+  // «معي ولدي وأبي شي ممتع» → suggestion cards, and the model is given their order and stable ids.
+  const picks = await tool(page, "ask_wanees_engine", { request: "معي ولدي وأبي شي ممتع" });
+  expect(picks.intent).toBe("search");
+  await expect(call.getByRole("list", { name: "اقتراحات ونيس" })).toBeVisible();
+  expect(picks["الشاشة"]).toContain("بطاقات ترشيح");
+  const second = picks["الشاشة"].match(/\n2\. \[([^\]]+)\] «([^»]+)»/);
+  expect(second, "the second card is listed with its id").not.toBeNull();
+  await expect(call.getByRole("listitem").nth(1)).toContainText(second[2]);
+
+  // «الثانية أحلى، أضفها» → the reference is resolved from the screen to that card's own id.
+  const added = await tool(page, "ask_wanees_engine", { request: "أضفها لمساري", item_id: "الثانية" });
+  expect(added.intent).toBe("add");
+  expect(added["حالة_الجدول"]).toContain("بانتظار اعتماد الزائر");
+  const stops = call.getByRole("list", { name: "محطات الخطة" });
+  await expect(stops).toBeVisible();
+  await expect(stops).toContainText(second[2]);
+  expect(added["الشاشة"]).toContain("بانتظار اعتماد الزائر");
+  expect(added["الشاشة"]).toContain(`[${second[1]}]`);
+  expect((await storedPlan(page)).stops.map((stop) => stop.act_id)).toContain(second[1]);
+  // A reference to nothing on the screen is not guessed: the tool says so and changes nothing.
+  const unknown = await tool(page, "ask_wanees_engine", { request: "أضفها", item_id: "العاشرة" });
+  expect(unknown.error).toBe("item_not_found");
+
+  // «ورني الخريطة» → the app's own venue map, inside the call.
+  const map = await tool(page, "show_in_app", { view: "map" });
+  expect(map.shown).toBe(true);
+  expect(map["الشاشة"]).toContain("المعروض الآن: خريطة الفعالية");
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "map");
+  await expect(call.locator(".vc-map")).toBeVisible();
+  // «رجعني» → the view before it.
+  const back = await tool(page, "show_in_app", { view: "back" });
+  expect(back.shown).toBe(true);
+  await expect(stops).toBeVisible();
+
+  // «دلني عليها» → interactive point-to-point directions on the same map, with the engine's walking minutes.
+  const target = (await storedPlan(page)).stops.at(-1);
+  const route = await tool(page, "show_in_app", { view: "directions", item_id: target.act_id });
+  expect(route.shown).toBe(true);
+  expect(route["إلى"]).toBe(target.name);
+  expect(Number.isFinite(route["دقائق_المشي"])).toBe(true);
+  expect(route["الشاشة"]).toContain(`التوجيه مفتوح إلى [${target.act_id}]`);
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "nav");
+  await expect(call.locator(".vc-dest")).toContainText(target.name);
+  // A destination that does not exist is reported as not shown, never as opened.
+  const nowhere = await tool(page, "show_in_app", { view: "directions", item_id: "قلعة الأشباح" });
+  expect(nowhere.shown).toBe(false);
+  await expect(call.locator(".vc-dest")).toContainText(target.name);
+
+  // «ورني هذي» → one item's card, with the engine's facts (and what is sold inside it, from the catalog).
+  const item = await tool(page, "show_in_app", { view: "item", item_id: "sample-sweets" });
+  expect(item.shown).toBe(true);
+  expect(JSON.stringify(item.facts)).toContain("آيسكريم الزعفران");
+  await expect(call.getByRole("list", { name: "اقتراحات ونيس" })).toContainText("حلويات البلد");
+
+  // «ورني جدولي»، then «اعتمد الجدول» → saved only after the stored plan is read back.
+  expect((await tool(page, "show_in_app", { view: "plan" })).shown).toBe(true);
+  await expect(call.getByRole("button", { name: "أضيف الخطة إلى جدولي" })).toBeVisible();
+  const confirmed = await tool(page, "confirm_plan");
+  expect(confirmed.saved).toBe(true);
+  await expect(call.getByRole("heading", { name: "تمت إضافة خطتكم إلى مساري" })).toBeVisible();
+  // A second «تمام» has nothing waiting: nothing is saved again and nothing is claimed.
+  const again = await tool(page, "confirm_plan");
+  expect(again.saved).toBe(false);
+  expect(again.reason).toBe("nothing_awaiting_approval");
+
+  // A proposal that is not open cannot be accepted.
+  expect((await tool(page, "respond_to_proposal", { decision: "accept" })).error).toBe("no_pending_proposal");
+
+  // The page of the schedule opens with the call still running.
+  const planPage = await tool(page, "show_in_app", { view: "plan_page" });
+  expect(planPage.shown).toBe(true);
+  await expect(page.getByRole("heading", { name: "مسارك الليلة" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /مكالمة جارية مع ونيس/ })).toBeVisible();
+  expect(planPage["الشاشة"]).toContain("المكالمة مصغّرة");
+});
+
+test("an interruption stops the reply at once, and an old result never overwrites a newer screen", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { call } = await openCall(page);
+  const cards = await tool(page, "ask_wanees_engine", { request: "وش فيه عروض؟" });
+  expect(cards["الشاشة"]).toMatch(/بطاقات|بطاقتان/);
+  const shown = await call.locator(".vc").getAttribute("data-stage");
+
+  // WANEES is speaking; the visitor speaks over it.
+  await page.evaluate(() => {
+    const rt = window.__rt;
+    rt.sent.length = 0;
+    rt.emit({ type: "response.created" });
+    rt.emit({ type: "response.output_audio_transcript.delta", delta: "عندنا ثلاثة عروض الليلة وأولها يبدأ بعد شوي في المسرح المفتوح" });
+    rt.emit({ type: "output_audio_buffer.started" });
+    rt.emit({ type: "input_audio_buffer.speech_started" });
+  });
+  const afterBarge = await sent(page);
+  expect(afterBarge.map((event) => event.type)).toEqual(["response.cancel", "output_audio_buffer.clear"]);
+  await expect(call.getByRole("status").first()).toContainText("أستمع لك");
+  await page.evaluate(() => {
+    const rt = window.__rt;
+    rt.emit({ type: "output_audio_buffer.cleared" });
+    rt.emit({ type: "response.done", response: { status: "cancelled", output: [] } });
+    rt.emit({ type: "input_audio_buffer.speech_stopped" });
+  });
+
+  // A request made just before the visitor changed their mind is never sent to the engine.
+  const dropped = await page.evaluate(async () => {
+    const rt = window.__rt;
+    const id = rt.begin("ask_wanees_engine", { request: "رتب لنا جولة ساعتين" });
+    rt.emit({ type: "input_audio_buffer.speech_started" }); // «لا لا…» before the request left
+    rt.emit({ type: "input_audio_buffer.speech_stopped" });
+    return rt.output(id);
+  });
+  expect(dropped.cancelled).toBe(true);
+  expect(await storedPlan(page)).toBeNull();
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", shown);
+
+  // A request already at the engine when the visitor speaks again: the action is real (the route exists),
+  // the result is marked old, and the screen the visitor is looking at is not replaced by it.
+  const requestSeen = page.waitForRequest((request) => request.url().endsWith(`/events/${slug}/assistant`) && request.method() === "POST");
+  const pending = await page.evaluate(() => window.__rt.begin("ask_wanees_engine", { request: "رتب لنا جولة ساعتين مع العائلة" }));
+  await requestSeen;
+  await page.evaluate(() => { window.__rt.emit({ type: "input_audio_buffer.speech_started" }); window.__rt.emit({ type: "input_audio_buffer.speech_stopped" }); });
+  const stale = await page.evaluate((id) => window.__rt.output(id), pending);
+  expect(stale["قديمة"]).toBe(true);
+  expect(stale["الحالة_الفعلية"]).toContain("المسار تغيّر فعلًا");
+  expect((await storedPlan(page))?.stops.length).toBeGreaterThan(0);
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", shown);
+  await expect(call.getByRole("list", { name: "محطات الخطة" })).toHaveCount(0);
+  // No reply is asked for about the old result.
+  const afterStale = await sent(page);
+  const outputAt = afterStale.findIndex((event) => event.item?.call_id === pending);
+  expect(afterStale.slice(outputAt + 1).some((event) => event.type === "response.create")).toBe(false);
+
+  // The newest request is the one that shows: the plan the earlier request really built.
+  const latest = await tool(page, "show_in_app", { view: "plan" });
+  expect(latest.shown).toBe(true);
+  expect(latest["الحالة"]).toBe("بانتظار اعتماد الزائر");
+  await expect(call.getByRole("list", { name: "محطات الخطة" })).toBeVisible();
+
+  // A change the visitor makes by hand reaches the model as screen state, without asking it to speak.
+  await page.evaluate(() => { window.__rt.sent.length = 0; });
+  await call.getByRole("list", { name: "محطات الخطة" }).getByRole("button").first().click();
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "nav");
+  await page.waitForFunction(() => window.__rt.sent.some((event) => event.item?.role === "system" && /<screen_state>[\s\S]*التوجيه/.test(event.item.content?.[0]?.text ?? "")), null, { timeout: 15_000 });
+  expect((await sent(page)).some((event) => event.type === "response.create")).toBe(false);
+});
+
+test("a suggestion comes with the plan, is shown as a card, and a refusal is remembered", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { call } = await openCall(page);
+  const built = await tool(page, "ask_wanees_engine", { request: "أنا وخويي نبي جولة ثلاث ساعات، نحب الأكل والعروض" });
+  expect(built.intent).toBe("build");
+  expect(JSON.stringify(built.facts)).toContain("الموارد_المتبقية");
+  const offer = built.facts["فرصة_مقترحة_تحتاج_موافقة_الزائر"];
+  test.skip(!offer, "this plan left no real room for a suggestion on this clock");
+  // The opportunity came back inside the planning result itself, and is on the screen as a card.
+  const card = call.getByRole("group", { name: new RegExp(`اقتراح من ونيس: ${offer["الاسم"]}`) });
+  await expect(card).toBeVisible();
+  expect(built["الشاشة"]).toContain(`فرصة مقترحة ظاهرة ببطاقتها وزر الإضافة: [${offer["المعرف"]}]`);
+  expect((await storedPlan(page)).stops.map((stop) => stop.act_id)).not.toContain(offer["المعرف"]);
+
+  // «لا شكرًا» → recorded, the card leaves, the route is untouched, and it is not offered again.
+  const declined = await tool(page, "decline_suggestion", { item_id: offer["المعرف"] });
+  expect(declined.recorded).toBe(true);
+  await expect(card).toHaveCount(0);
+  const ideas = await tool(page, "ask_wanees_engine", { request: "وش أسوي بالوقت الباقي؟" });
+  expect(ideas.intent).toBe("opportunity");
+  expect(ideas.facts["فرصة_مقترحة_تحتاج_موافقة_الزائر"]?.["المعرف"]).not.toBe(offer["المعرف"]);
+  expect((await storedPlan(page)).stops.map((stop) => stop.act_id)).not.toContain(offer["المعرف"]);
+});

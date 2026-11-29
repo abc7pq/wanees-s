@@ -346,6 +346,10 @@ model Activity {
   tagSuggestions    String[]            @default([])
   highlightsAr      String[]            @default([])
   highlightsEn      String[]            @default([])
+  /// What is sold or offered inside (V9.1): validated by packages/engine/src/offerings.ts, at most 12.
+  offerings         Json?
+  /// Set by the organizer only; WANEES never marks an activity as trending by itself.
+  trending          Boolean             @default(false)
   moods             String[]            @default([])
   accessibilityTags String[]            @default([])
   /// The walkway node at the entrance (a RouteNode stableKey in this version, same zone); null routes to the zone.

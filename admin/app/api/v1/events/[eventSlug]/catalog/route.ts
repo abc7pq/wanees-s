@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { authorizeEventRequest } from "@/lib/catalog-auth";
 import { enforceAdminRateLimit, isSameOrigin } from "@/lib/request-security";
@@ -192,6 +193,9 @@ export const POST = withAdminApiContract(async function POST(request: Request, c
           tagSuggestions: activity.tagSuggestions,
           highlightsAr: activity.highlightsAr,
           highlightsEn: activity.highlightsEn,
+          // V9.1: offerings and the trending mark are content too; a new version must not lose them.
+          ...(activity.offerings != null ? { offerings: activity.offerings as Prisma.InputJsonValue } : {}),
+          trending: activity.trending,
           popularityWeight: activity.popularityWeight,
           status: activity.status,
           reviewStatus: activity.reviewStatus,

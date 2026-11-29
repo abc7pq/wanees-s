@@ -7,15 +7,22 @@ import { PITCH_EVENT_SLUG, PITCH_ORGANIZATION_SLUG } from "../packages/contracts
 import { loadProjectEnv } from "../scripts/load-project-env.ts";
 import { prismaPgArgs } from "../packages/contracts/src/database.ts";
 import { buildWalkwayEdges, nearestNodeKey } from "../packages/engine/src/walkway-graph.ts";
+import { parseOfferings } from "../packages/engine/src/offerings.ts";
 import { BOULEVARD_CENTER, BOULEVARD_GATES, BOULEVARD_LAGOON } from "../packages/engine/src/venue-geometry.ts";
 
 // Audit item 1.3: descriptions, controlled tags and highlights travel with every seeded activity.
-function activityContent(activity: { description?: string; description_en?: string; tags?: string[]; highlights?: string[] }) {
+function activityContent(activity: { id?: string; description?: string; description_en?: string; tags?: string[]; highlights?: string[]; offerings?: unknown; trending?: boolean }) {
+  // V9.1: offerings pass the same validator as organizer input; a bad catalog file stops the seed.
+  const offerings = parseOfferings(activity.offerings);
+  if (!offerings.ok) throw new Error(`Invalid offerings for ${activity.id ?? "activity"}: ${offerings.error}`);
   return {
     descriptionAr: activity.description ?? null,
     descriptionEn: activity.description_en ?? null,
     tags: activity.tags ?? [],
     highlightsAr: activity.highlights ?? [],
+    // Always written, so an offering removed from the catalog file is removed from the database too.
+    offerings: offerings.offerings as unknown as object[],
+    trending: activity.trending === true,
   };
 }
 

@@ -131,6 +131,23 @@ try {
     await prisma.organization.delete({ where: { id: otherOrg.id } });
   }
 
+  // V9.1: offerings are an optional JSON list (at most 12); the database itself refuses anything else,
+  // and the seeded sample festival carries the organizer's «trending» offering with what it rests on.
+  const anyActivity = event.publishedCatalogVersion.activities[0];
+  for (const bad of ['{"name":"not a list"}', JSON.stringify(Array.from({ length: 13 }, (_, index) => ({ id: `o${index}` })))]) {
+    let refused = false;
+    try {
+      await prisma.$executeRawUnsafe('UPDATE "Activity" SET "offerings" = $1::jsonb WHERE "id" = $2', bad, anyActivity.id);
+    } catch {
+      refused = true;
+    }
+    if (!refused) throw new Error("Activity.offerings must be a list of at most 12 (Activity_offerings_array_check)");
+  }
+  const sweets = await prisma.activity.findFirst({ where: { stableKey: "sample-sweets", catalogVersion: { publishedForEvent: { slug: "sample-festival" } } }, select: { offerings: true, trending: true } });
+  const trendingOffering = Array.isArray(sweets?.offerings) ? (sweets.offerings as Array<{ trending?: boolean; trend_note?: string }>).find((item) => item.trending) : undefined;
+  if (!trendingOffering?.trend_note) throw new Error("The sample festival must seed an offering whose «trending» mark says what it rests on");
+  if (event.publishedCatalogVersion.activities.some((activity) => activity.trending || (Array.isArray(activity.offerings) && activity.offerings.length))) throw new Error("Boulevard World publishes no offerings or trends; none may be invented");
+
   console.log(JSON.stringify({ event: event.slug, routeNodes: event.publishedCatalogVersion.routeNodes.length, routeEdges: event.publishedCatalogVersion.routeEdges.length, activities: event.publishedCatalogVersion.activities.length, rateLimitTableRows: rateLimitTable }));
 } finally {
   await prisma.$disconnect();

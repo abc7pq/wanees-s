@@ -341,6 +341,14 @@ jobs:
           WANEES_CONTRACT_EVENT: sample-festival
           WANEES_BASE_URL: http://127.0.0.1:3100
           WANEES_ADMIN_BASE_URL: http://127.0.0.1:3200
+      # Wanees V9.1 §12: the mandatory conversation tests on both events (engine decisions, no model key):
+      # suggestions without interrogation, remaining resources, one data-backed opportunity, a refusal that is
+      # not repeated, screen references by stable id, reorder, complaints read as requests, «تمام» that changes
+      # nothing, language switching, safety first, and the role holding under pressure.
+      - name: Run the V9.1 conversation tests
+        run: |
+          npm run test:v91 -- http://127.0.0.1:3100 sample-festival
+          npm run test:v91 -- http://127.0.0.1:3100 boulevard-world-demo
       - name: Run the agent eval on the sample festival (engine drafts, no model key)
         run: npm run ai:agent-eval -- http://127.0.0.1:3100 sample-festival
       - name: Publish a second venue catalog in the test database

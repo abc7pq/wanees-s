@@ -4,6 +4,7 @@
 // extraction is validated (zod) and kept only where the visitor's own words support it, so the
 // model never invents an interest.
 import { z } from "zod";
+import { withoutSaidWindow } from "./visit-window.ts";
 import { isKnownTag, normalizeTagText, tagsInText } from "../../packages/engine/src/tags.ts";
 import type { Like, LikeWho } from "../../packages/engine/src/types.ts";
 
@@ -221,6 +222,9 @@ function detectTime(text: string): { minutes: number | null; untilClosing: boole
   if (has(text, / (ساعه ونص|ساعه و نص|an hour and a half|1\.5 hours|90 minutes) /)) return { minutes: 90, untilClosing: false };
   if (has(text, / (ساعتين ونص|ساعتين و نص|two and a half hours|2\.5 hours) /)) return { minutes: 150, untilClosing: false };
   if (has(text, / (ساعتين|two hours|2 hours|2 hrs) /)) return { minutes: 120, untilClosing: false };
+  // «ثلاث ساعات»، «أربع ساعات»: the number said as a word.
+  const worded = text.match(/ (ثلاث|ثلاثه|اربع|اربعه|خمس|خمسه|ست|سته) ساعات /);
+  if (worded) return { minutes: ({ ثلاث: 3, ثلاثه: 3, اربع: 4, اربعه: 4, خمس: 5, خمسه: 5, ست: 6, سته: 6 } as Record<string, number>)[worded[1]] * 60, untilClosing: false };
   const hours = text.match(/(\d{1,2}(?:\.\d)?)\s*(?:ساعات|ساعه|hours?|hrs?)/);
   if (hours) return { minutes: Math.min(720, Math.max(30, Math.round(Number(hours[1]) * 60))), untilClosing: false };
   if (has(text, / (ساعه|ساعه وحده|ساعه بس|an hour|one hour|1 hour) /)) return { minutes: 60, untilClosing: false };
@@ -249,13 +253,34 @@ const PLAN_REQUEST = / (ابي مسار|ابغي مسار|نبي مسار|سو �
  * restaurants: it says who is coming and either for how long or two or more things they want.
  * Before the first plan exists, such a sentence builds the plan instead of answering one word in it.
  */
+const ASKS_FOR_SOMETHING = / و?(ابي|ابغي|ابغا|نبي|نبغي|عطني|عطنا|ودي|ودنا|ندور|ادور) (علي )?(شي|شيء|نشاط|تجربه|لعبه|مكان) | (وش تنصحني|وش تنصحنا|وش تنصح|وش تقترح|وش ترشح|رشح لي|رشح لنا|اقترح لي شي|something fun|something to do|what do you recommend|any recommendations) /;
+const ASKS_FOR_PLAN = / (مسار|مساري|جوله|جولتي|جدول|جدولي|خطه|رتب|رتبي|رتبوا|يومي|يومنا|ليلتنا|ليلتي|زيارتنا|زيارتي|plan|itinerary|schedule) /;
+
+/**
+ * «معي ولدي وأبي شي ممتع»، «وش تنصحني؟»: a request for something to do, answered with suggestion cards
+ * (and their age limits), not with a whole schedule (V9.1). A sentence that asks for a plan, or that gives
+ * the visit's time, hours or budget, is a planning request.
+ */
+export function asksForRecommendation(message: string, understood: Pick<Understanding, "availableMinutes" | "untilClosing" | "budgetSar">, saidWindow = false) {
+  const text = norm(message);
+  return has(text, ASKS_FOR_SOMETHING) && !has(text, ASKS_FOR_PLAN) && understood.availableMinutes == null && !understood.untilClosing && understood.budgetSar == null && !saidWindow;
+}
+
+/** «نبي جولة»، «رتب لنا يومنا»: the visitor asked for a schedule in so many words. */
+export function asksForPlan(message: string) {
+  return has(norm(message), ASKS_FOR_PLAN);
+}
+
 export function describesVisit(understood: Pick<Understanding, "party" | "partySize" | "likes" | "unmatched" | "availableMinutes" | "untilClosing">) {
   const who = Boolean(understood.party || understood.partySize);
   const wants = new Set([...understood.likes.map((like) => like.tag), ...understood.unmatched]).size;
   return who && (understood.availableMinutes != null || understood.untilClosing || wants >= 2);
 }
 
-export function understandMessage(message: string, previousLanguage: ReplyLanguage | null = null): Understanding {
+export function understandMessage(said: string, previousLanguage: ReplyLanguage | null = null): Understanding {
+  // V9.1: «من 5 إلى 10» is the visit's hours (lib/visit-window.ts), never an age, a head count or a price.
+  const message = withoutSaidWindow(said);
+  const hasWindow = message !== said;
   const text = norm(message);
   const party = detectParty(text);
   const partySize = detectPartySize(text);
@@ -266,7 +291,7 @@ export function understandMessage(message: string, previousLanguage: ReplyLangua
   const mood = detectMood(text);
   const mobility = detectMobility(text);
   const hasChildren = party === "family" && (childAges.length > 0 || has(text, CHILDREN) || has(text, SON) || has(text, DAUGHTER) || has(text, / (طفل|طفله|بزر|kid|kids|baby|toddler) /));
-  const told = Boolean(party || partySize || childAges.length || likes.length || unmatched.length || budget.sar || budget.level || time.minutes || time.untilClosing || mood || mobility);
+  const told = Boolean(party || partySize || childAges.length || likes.length || unmatched.length || budget.sar || budget.level || time.minutes || time.untilClosing || mood || mobility || hasWindow);
   return {
     party: party ?? (childAges.length ? "family" : null),
     partySize: partySize != null && partySize >= 1 && partySize <= 30 ? partySize : null,
@@ -281,7 +306,7 @@ export function understandMessage(message: string, previousLanguage: ReplyLangua
     untilClosing: time.untilClosing,
     mood,
     mobility,
-    language: detectReplyLanguage(message, previousLanguage),
+    language: detectReplyLanguage(said, previousLanguage),
     wantsPlan: told || has(text, PLAN_REQUEST),
   };
 }
@@ -428,7 +453,11 @@ export function planAssumptions(preferences: Partial<UnderstoodPreferences> | nu
   const list: Assumption[] = [];
   if (!preferences?.availableMinutes) list.push(en ? { key: "time", label: "3 hours", message: "I only have an hour" } : { key: "time", label: "3 ساعات", message: "عندي ساعة بس" });
   const agesKnown = (preferences?.childAges?.length ?? 0) > 0 || preferences?.youngestChildAge != null;
-  if (!agesKnown && !(preferences?.avoidTags ?? []).length && !(preferences?.likes ?? []).some((like) => like.endsWith(":رعب"))) {
+  // V9.1: children whose ages were not said are never asked about; the plan leaves out age-limited
+  // activities and says so, and the visitor corrects it in one tap or one sentence.
+  if (preferences?.companions === COMPANIONS.family && !agesKnown) {
+    list.push(en ? { key: "safety", label: "no age-limited activities (ages not given)", message: "My youngest is 8" } : { key: "safety", label: "بدون أنشطة مقيّدة بعمر (ما ذكرت أعمار الأطفال)", message: "أصغر طفل عمره 8 سنين" });
+  } else if (!agesKnown && !(preferences?.avoidTags ?? []).length && !(preferences?.likes ?? []).some((like) => like.endsWith(":رعب"))) {
     list.push(en ? { key: "safety", label: "no horror", message: "We like horror" } : { key: "safety", label: "بدون رعب", message: "نحب الرعب" });
   }
   if (preferences?.budgetMaxCents == null) list.push(en ? { key: "budget", label: "mid budget", message: "Something cheap please" } : { key: "budget", label: "ميزانية متوسطة", message: "أبي شي رخيص" });
@@ -446,8 +475,11 @@ export function assumptionLine(assumptions: readonly Assumption[], language: Rep
  * age (age limits), or a wheelchair/stroller that may not fit every walkway is handled without asking.
  */
 export function followUpQuestion(preferences: Partial<UnderstoodPreferences> | null | undefined, language: ReplyLanguage = "ar"): string | null {
-  const family = preferences?.companions === COMPANIONS.family;
-  const agesKnown = (preferences?.childAges?.length ?? 0) > 0 || preferences?.youngestChildAge != null;
-  if (family && !agesKnown) return language === "ar" ? "كم عمر أصغر طفل معكم؟ عشان أستبعد اللي ما يناسبه." : "How old is your youngest child? I'll leave out anything not suitable.";
+  // V9.1 («استنتج أكثر مما تسأل»): a plan is never followed by a question it did not need. With children
+  // of unknown age the planner already leaves out every age-limited activity, so the plan is useful and
+  // safe as it stands; the assumption is stated (planAssumptions) instead of asked. A question is asked
+  // only where no useful or safe result is possible without the answer, and the route decides that.
+  void preferences;
+  void language;
   return null;
 }

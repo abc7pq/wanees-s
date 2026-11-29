@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { Site } from "@/engine/site.ts";
-import { buildRoute } from "@/engine/route.ts";
+import { buildRoute, moveStop } from "@/engine/route.ts";
 import { prisma } from "@/lib/db";
 import { clock12, clockRange12 } from "@/lib/clock-format";
 import { loadSessionCatalog } from "@/lib/db-catalog";
@@ -28,8 +28,13 @@ import {
   sourceForActivity,
   toEngineItinerary,
   comparisonPair,
+  impliedRequest,
+  isOpportunityRequest,
+  shortAnswer,
   type StoredItinerary,
 } from "@/lib/assistant";
+import { findOpportunities, opportunityFacts, opportunityLine, remainingResources, resourcesLine, type OpportunityAnalysis } from "@/lib/opportunities";
+import { parseSaidWindow, resolveSaidWindow, windowNote } from "@/lib/visit-window";
 import { composeReply } from "@/lib/llm";
 import { guardrailReply, guardrailTopic } from "@/lib/agent-guardrails";
 import { mergeVisitorPreferences, recordSessionPlan, visitorVisitCount } from "@/lib/visitor-store";
@@ -48,7 +53,7 @@ import { jsonData } from "@/lib/api-response";
 import { activeLiveEvents } from "@/lib/active-live-events";
 import { isMeasuredCrowd, loadCurrentCrowdSnapshots } from "@/lib/live-updates";
 import { describeWalkingBrief, fuzzyActivityTarget, likelyOrigin, walkingBrief, type WalkingBrief } from "@/lib/walking-brief";
-import { applyUnderstanding, describesVisit, followUpQuestion, planAssumptions, understandMessage, type ReplyLanguage } from "@/lib/visitor-understanding";
+import { applyUnderstanding, asksForPlan, asksForRecommendation, describesVisit, followUpQuestion, planAssumptions, understandMessage, type ReplyLanguage } from "@/lib/visitor-understanding";
 import { conversationPlanIntent, instantPlanDraft, notedFacts, visitStarted } from "@/lib/conversation-plan";
 import { categoryLabel, detectCategory, isRestRequest, nearestCalm, nearestInCategory, splitOriginTarget, zoneFromText, type PlaceCategory } from "@/lib/place-categories";
 import { extractVisitorUnderstanding, useLlmBreakerFor } from "@/lib/llm";
@@ -200,22 +205,51 @@ export async function POST(request: Request, context: Context) {
     ? toEngineItinerary(latest as unknown as StoredItinerary, catalogResult.catalog, profile)
     : null;
   const nowMin = visitNowMinute(visit, clock.nowMinute);
-  const storedContext = readAssistantContext(session.assistantContext, session.assistantContextExpiresAt);
+  const persistedContext = readAssistantContext(session.assistantContext, session.assistantContextExpiresAt);
+  // V9.1: the item the visitor means on their screen («الثانية», «هذي», «كيف أروح له؟»). The client sends
+  // its catalog id; here it becomes what «it» refers to, exactly like the last suggestion in a chat.
+  const focusItem = parsed.data.focus?.itemId ?? null;
+  const focusActivityId = focusItem && site.activities.has(focusItem) ? focusItem : null;
+  const focusLocationId = focusItem && !focusActivityId && site.locations.has(focusItem) ? focusItem : null;
+  const focusZoneId = focusItem && !focusActivityId && !focusLocationId && site.zones.has(focusItem) ? focusItem : null;
+  const storedContext = focusActivityId
+    ? mergeAssistantContext(persistedContext, { lastSuggestedActivityId: focusActivityId, lastSearchIds: [focusActivityId, ...(persistedContext?.lastSearchIds ?? []).filter((id) => id !== focusActivityId)] })
+    : focusLocationId ? mergeAssistantContext(persistedContext, { lastLocationIds: [focusLocationId] }) : persistedContext;
   let contextToPersist: AssistantContext | null = storedContext;
-  let contextChanged = Boolean(session.assistantContext && !storedContext);
+  let contextChanged = Boolean(session.assistantContext && !persistedContext);
   const pendingChange = storedContext?.pendingStopChange;
   const activePendingChange = pendingChange?.itineraryId === latest?.id ? pendingChange : undefined;
   // A2UI: a tapped card button arrives as an A2UI action and becomes a deterministic visitor message.
-  const visitorMessage = parsed.data.message ?? (parsed.data.action
+  const saidMessage = parsed.data.message ?? (parsed.data.action
     ? actionToVisitorMessage(parsed.data.action.action, (activityId) => site.activities.get(activityId)?.name)
     : null);
-  if (!visitorMessage) return jsonError("A2UI_ACTION_UNSUPPORTED", "هذا الإجراء يُنفّذ في التطبيق نفسه أو يشير لنشاط غير موجود.", 400);
+  if (!saidMessage) return jsonError("A2UI_ACTION_UNSUPPORTED", "هذا الإجراء يُنفّذ في التطبيق نفسه أو يشير لنشاط غير موجود.", 400);
+  // V9.1 (the meaning before the words): «المطعم غالي» is a request for a cheaper one, «عيالي طفشوا» for
+  // something livelier, «بعيد» for something closer. The engine works on the plain request; the visitor's
+  // own words are what the conversation log keeps.
+  const implied = parsed.data.message ? impliedRequest(saidMessage, site, currentPlan, nowMin, focusActivityId ?? persistedContext?.lastSuggestedActivityId) : null;
+  const visitorMessage = implied?.message ?? saidMessage;
+  // A suggestion WANEES made is waiting for an answer: a short yes adds it, a short no is remembered.
+  const pendingOpportunityId = persistedContext?.lastOpportunityId && site.activities.has(persistedContext.lastOpportunityId) ? persistedContext.lastOpportunityId : null;
+  const opportunityAnswer = pendingOpportunityId && parsed.data.message && !activePendingChange ? shortAnswer(saidMessage) : null;
+  if (persistedContext?.lastOpportunityId) {
+    // Answered or not, the question is asked once: the next message closes it. «لا لا، أبي شي أرخص»
+    // refuses it and asks for something else: the refusal is remembered, and the rest is a new request.
+    const refusedInPassing = pendingOpportunityId && !opportunityAnswer && /^(?:لا|لأ|no)(?:[\s،,.!]|$)/i.test(saidMessage.trim());
+    contextToPersist = mergeAssistantContext(contextToPersist, {
+      lastOpportunityId: null,
+      ...(refusedInPassing ? { declinedOpportunityIds: [...(persistedContext.declinedOpportunityIds ?? []), pendingOpportunityId] } : {}),
+    });
+    contextChanged = true;
+  }
   const channel = parsed.data.channel ?? "text";
+  // The live call and the browser-voice fallback: the visitor speaks, and there is no card button to tap.
+  const spoken = channel === "call" || channel === "voice";
   const history = getChatHistory(session.id);
   const previousAssistantTurn = [...history].reverse().find((turn) => turn.role === "assistant")?.text;
   // «اعتمده» typed in the chat: a proposal is accepted only from its card (the replan route checks it
   // is still open). Answer deterministically from the stored state, and never search for «اقتراح».
-  const typedProposalDecision = channel !== "call" && !activePendingChange && isProposalDecisionMessage(visitorMessage);
+  const typedProposalDecision = channel !== "call" && !activePendingChange && !opportunityAnswer && isProposalDecisionMessage(visitorMessage);
   const openProposal = typedProposalDecision
     ? await prisma.itinerary.findFirst({
       where: { sessionId: session.id, eventId: session.eventId, status: "proposed", OR: [{ proposalExpiresAt: null }, { proposalExpiresAt: { gt: new Date() } }] },
@@ -224,7 +258,18 @@ export async function POST(request: Request, context: Context) {
     : null;
   let decision: Awaited<ReturnType<typeof decide>> = typedProposalDecision
     ? { intent: "chat", tool: null, confidence: "high", needsClarification: false }
-    : await decide(visitorMessage, site, currentPlan, profile, nowMin, storedContext, activePendingChange, previousAssistantTurn);
+    : opportunityAnswer === "yes" && pendingOpportunityId
+      ? { intent: "add", tool: "modify_itinerary", targetId: pendingOpportunityId, confidence: "high", needsClarification: false }
+      : opportunityAnswer === "no"
+        ? { intent: "opportunity", tool: "find_opportunities", confidence: "high", needsClarification: false }
+        : await decide(visitorMessage, site, currentPlan, profile, nowMin, storedContext, activePendingChange, previousAssistantTurn);
+  // The item on the screen is the target when the visitor named no other activity («أضفها», «بدّلها»).
+  if (focusActivityId && !opportunityAnswer && !namedActivity(visitorMessage, site)) {
+    const upcomingFocus = Boolean(currentPlan?.stops.some((stop) => stop.act_id === focusActivityId && stop.start > nowMin));
+    if (decision.intent === "add" || decision.intent === "explain" || (["remove", "swap", "alternatives"].includes(decision.intent) && upcomingFocus)) {
+      decision = { ...decision, targetId: focusActivityId, ambiguousTargetIds: undefined, needsClarification: false };
+    }
+  }
 
   // ————— Audit 1.1/1.2/1.7: understand the visitor from their own words, on every message —————
   // The reply language follows the visitor (Saudi Arabic by default); facts change the stored
@@ -264,17 +309,19 @@ export async function POST(request: Request, context: Context) {
   // «تعبت ابي اقعد» (audit 1.6): somewhere to sit or a calm spot nearby, and an offer to shorten.
   // An explicit change («تعبت، قلّل الجولة») stays a change: rest only answers «where can I sit».
   const resting = isTypedMessage && !typedProposalDecision && !isLostChild(visitorMessage) && isRestRequest(visitorMessage)
-    && !["shorten", "remove", "swap", "add", "build", "help"].includes(decision.intent);
+    && !["shorten", "remove", "swap", "add", "move", "opportunity", "build", "help"].includes(decision.intent);
   // Before the first plan, a sentence that describes the visit (who, and how long or what they want) is a
   // request to plan it: «عشاء» in it is one of the wishes, not a search for restaurants.
-  const visitBrief = isTypedMessage && !latest && describesVisit(understood);
+  const visitBrief = isTypedMessage && !latest && (describesVisit(understood) || (asksForPlan(visitorMessage) && understood.wantsPlan));
   const category: PlaceCategory | null = resting ? "seating" : isTypedMessage && !typedProposalDecision && !isLostChild(visitorMessage) && !visitBrief
-    && !["faq", "help", "schedule", "alternatives", "add", "remove", "swap", "shorten", "explain"].includes(decision.intent)
+    && !["faq", "help", "schedule", "alternatives", "add", "remove", "swap", "shorten", "move", "opportunity", "explain"].includes(decision.intent)
     && !(decision.intent === "location" && decision.locationId && !detectCategory(originSplit?.targetText ?? visitorMessage))
     && !namedActivity(visitorMessage, site)
     ? detectCategory(originSplit?.targetText ?? visitorMessage)
     : null;
-  const conversational = isTypedMessage && !typedProposalDecision && !category && !isLostChild(visitorMessage) && !guardrailTopic(visitorMessage)
+  // An inferred request («عيالي طفشوا» → something livelier) is the engine's paraphrase, not the visitor's
+  // words: it is acted on, and never stored as a fact about them («لا تخترع اهتمامًا لم يذكره»).
+  const conversational = isTypedMessage && !implied && !typedProposalDecision && !category && !isLostChild(visitorMessage) && !guardrailTopic(visitorMessage)
     && !namedActivity(visitorMessage, site) && !/سعر|بكم|كم مد|متى|how much|price|cost|when/i.test(visitorMessage)
     && ["chat", "unknown", "build", "profile", "search", "status"].includes(decision.intent);
   if (conversational && !latest && !understood.wantsPlan && visitorMessage.trim().split(/\s+/).length >= 3) {
@@ -323,10 +370,22 @@ export async function POST(request: Request, context: Context) {
     }
   }
   const closingMinute = ((value: number) => (value < 100 ? value * 60 : value))(catalogResult.catalog.site.opening.to);
+  const openingMinute = ((value: number) => (value < 100 ? value * 60 : value))(catalogResult.catalog.site.opening.from);
   const applied = conversational ? applyUnderstanding(session.preferences, understood, Math.max(0, closingMinute - clock.nowMinute)) : null;
+  // V9.1: «بجي من الساعة 12 إلى 4» is an arrival and a departure time. The length always applies; the
+  // start applies while the visit has not begun (a plan under way keeps its start and gets the new end).
+  const startedVisit = visitStarted(currentPlan, nowMin);
+  const saidWindow = conversational ? parseSaidWindow(visitorMessage) : null;
+  const resolvedWindow = saidWindow ? resolveSaidWindow(saidWindow, { from: openingMinute, to: closingMinute }, clock.nowMinute) : null;
+  const windowStart = resolvedWindow && applied && (!latest || !startedVisit) ? resolvedWindow.startMinute : null;
+  if (applied && resolvedWindow) {
+    const minutes = windowStart != null ? resolvedWindow.durationMin : Math.max(30, resolvedWindow.endMinute - profile.start_min);
+    if (applied.preferences.availableMinutes !== minutes && !applied.changed.includes("availableMinutes")) applied.changed.push("availableMinutes");
+    applied.preferences.availableMinutes = minutes;
+  }
   const learned = applied?.changed ?? [];
-  const preferencesNow = applied ? { ...session.preferences, ...applied.preferences } : session.preferences;
-  if (learned.length || (isTypedMessage && language !== storedLanguage)) {
+  const preferencesNow = applied ? { ...session.preferences, ...applied.preferences, ...(windowStart != null ? { startMinute: windowStart } : {}) } : session.preferences;
+  if (learned.length || windowStart != null || (isTypedMessage && language !== storedLanguage)) {
     const data = applied
       ? {
         companions: applied.preferences.companions, partySize: applied.preferences.partySize, youngestChildAge: applied.preferences.youngestChildAge,
@@ -334,6 +393,7 @@ export async function POST(request: Request, context: Context) {
         avoidTags: applied.preferences.avoidTags, interests: applied.preferences.interests, mood: applied.preferences.mood,
         budgetMaxCents: applied.preferences.budgetMaxCents, availableMinutes: applied.preferences.availableMinutes,
         mobility: applied.preferences.mobility, replyLanguage: language,
+        ...(windowStart != null ? { startMinute: windowStart } : {}),
       }
       : { replyLanguage: language };
     await prisma.visitorPreference.upsert({
@@ -346,15 +406,24 @@ export async function POST(request: Request, context: Context) {
       await mergeVisitorPreferences(session.visitor.id, { partySize: applied.preferences.partySize, youngestChildAge: applied.preferences.youngestChildAge }).catch(() => {});
     }
   }
+  // V9.1: «معي ولدي وأبي شي ممتع» asks for something to do. It is answered with suggestions and their age
+  // limits (what was said about the party is kept), not with a whole schedule and not with a question.
+  const wantsSuggestion = conversational && isTypedMessage && asksForRecommendation(visitorMessage, understood, Boolean(saidWindow));
   const planIntent = conversational
-    ? conversationPlanIntent({ intent: decision.intent, understood, changed: learned, hasPlan: Boolean(latest), categoryRequest: Boolean(category) })
+    ? conversationPlanIntent({ intent: decision.intent, understood, changed: learned, hasPlan: Boolean(latest), categoryRequest: Boolean(category), recommendation: wantsSuggestion })
     : null;
+  if (wantsSuggestion && !category && ["chat", "unknown", "build", "profile", "status"].includes(decision.intent)) {
+    decision = { ...decision, intent: "search", tool: "search_event_content", needsClarification: false };
+  }
   if (planIntent) decision = { ...decision, intent: planIntent, tool: planIntent === "build" ? "build_itinerary" : "update_visit_details", needsClarification: false };
   if (resting) decision = { ...decision, intent: "rest", tool: null, needsClarification: false };
   else if (category) decision = { ...decision, intent: ["food", "shopping", "shows"].includes(category) && !/وين|اين|اقرب|قريب|دلني|where|nearest|closest|near/i.test(visitorMessage) ? "search" : "location", needsClarification: false };
   // The profile every plan built from this message uses: what is stored plus what was just understood.
   const understoodVisit = applied ? resolveVisitWindow(catalogResult.catalog, preferencesNow, clock.nowMinute) : visit;
-  const startedVisit = visitStarted(currentPlan, nowMin);
+  // «وش أسوي بالوقت الباقي؟»، «كم باقي من ميزانيتي؟»: the remaining time and budget, and one real opportunity.
+  if (!opportunityAnswer && !planIntent && !category && !resting && latest && ["search", "chat", "unknown", "status", "explain"].includes(decision.intent) && isOpportunityRequest(visitorMessage)) {
+    decision = { ...decision, intent: "opportunity", tool: "find_opportunities", needsClarification: false };
+  }
   const visitHistory = session.visitor ?? session.guestProfile;
   const guestSignal = visitHistory ? { visitedKeys: visitHistory.visitedKeys } : null;
   const guardTopic = decision.intent === "chat" ? guardrailTopic(visitorMessage) : null;
@@ -380,13 +449,23 @@ export async function POST(request: Request, context: Context) {
   let profileMentions: string[] = [];
   let directionsBrief: WalkingBrief | null = null;
   // "alternatives" changes nothing, but must skip cancelled or delayed activities like a real swap.
-  const canChangePlan = ["build", "shorten", "remove", "swap", "add", "profile", "alternatives"].includes(decision.intent);
+  const canChangePlan = ["build", "shorten", "remove", "swap", "add", "move", "profile", "alternatives"].includes(decision.intent);
   const live = canChangePlan
     ? await activeLiveEvents(session.eventId, session.catalogVersionId, new Date(), nowMin)
     : null;
   const blockedActivities = live?.events.flatMap((event) => event.type === "cancel" || event.type === "delay" ? [event.activity] : []) ?? [];
   const planningBase = understoodVisit.profile;
   const planningProfile = { ...planningBase, avoid: [...new Set([...planningBase.avoid, ...blockedActivities])] };
+  // V9.1 (proactive intelligence): what the visitor refused is never offered again, what was offered once
+  // is not pushed again, and something already tried or of a kind they rated badly is left out.
+  const declinedOpportunities = new Set((contextToPersist ?? storedContext)?.declinedOpportunityIds ?? []);
+  const offeredOpportunities = new Set(storedContext?.offeredOpportunityIds ?? []);
+  const triedBefore = new Set([...(session.previouslyVisited ?? []), ...(session.visitor?.visitedKeys ?? session.guestProfile?.visitedKeys ?? [])]);
+  const dislikedTypes = new Set((storedContext?.stopFeedback ?? []).filter((item) => item.rating <= 2)
+    .map((item) => site.activities.get(item.activityKey)?.type).filter((type): type is string => Boolean(type)));
+  let opportunityAnalysis: OpportunityAnalysis | null = null;
+  const analyseOpportunities = (plan: ReturnType<typeof toEngineItinerary>, asked = false) =>
+    findOpportunities(site, planningProfile, plan, nowMin, { declined: declinedOpportunities, offered: offeredOpportunities, visited: triedBefore, dislikedTypes, asked });
   let proposalPayload: {
     id: string;
     candidate: ReturnType<typeof toEngineItinerary>;
@@ -453,9 +532,14 @@ export async function POST(request: Request, context: Context) {
     if (live) site.applyEvents(live.events.filter((event) => event.type === "crowd_spike" && site.zones.has(event.zone)), nowMin);
     updatedPlan = buildRoute(site, planningProfile);
     sources = sourceRowsForPlan(updatedPlan, site, session.catalogVersionId);
+    // A new arrival time before the visit starts replaces the plan directly, like any new fact (audit 1.2).
+    if (latest && windowStart != null) applyDirectly = true;
+    // V9.1: the opportunities come back with the plan itself. One question at most: when there is a real
+    // opportunity to offer, the follow-up question waits.
+    if ((!latest || applyDirectly) && updatedPlan.stops.length) opportunityAnalysis = analyseOpportunities(updatedPlan);
     // Audit 1.2: the instant plan says its assumptions in one line and asks at most one question.
     answer = planIntent === "build" || !latest
-      ? instantPlanDraft({ plan: updatedPlan, site, profile: planningProfile, assumptions: planAssumptions(preferencesNow, language), question: followUpQuestion(preferencesNow, language), language })
+      ? instantPlanDraft({ plan: updatedPlan, site, profile: planningProfile, assumptions: planAssumptions(preferencesNow, language), question: opportunityAnalysis?.best ? null : followUpQuestion(preferencesNow, language), language, replanned: Boolean(latest) })
       : updatedPlan.stops.length
         ? `بنيت لك مسارًا جديدًا من ${stationsCount(updatedPlan.stops.length)} حسب تفضيلاتك، وتقدر تطلب مني أهدأ أو أرخص أو أقصر.`
         : "ما قدرت أبني مسارًا صالحًا من الكتالوج المنشور ضمن الوقت والقيود الحالية.";
@@ -477,7 +561,7 @@ export async function POST(request: Request, context: Context) {
     const upcomingIds = (plan: { stops: { act_id: string; start: number }[] } | null) =>
       (plan?.stops ?? []).filter((stop) => stop.start > nowMin).map((stop) => stop.act_id).join(",");
     // Nothing to propose when the current plan already suits the group.
-    const unchanged = Boolean(currentPlan) && upcomingIds(rebuilt) === upcomingIds(currentPlan);
+    const unchanged = Boolean(currentPlan) && upcomingIds(rebuilt) === upcomingIds(currentPlan) && planningProfile.start_min === profile.start_min;
     updatedPlan = unchanged ? null : rebuilt;
     sources = sourceRowsForPlan(updatedPlan ?? currentPlan, site, session.catalogVersionId);
     // Party details read back as before («أصغر طفل عمره 5 سنين وعددكم 4»); likes and limits in one clause.
@@ -494,15 +578,17 @@ export async function POST(request: Request, context: Context) {
       : "";
     // Before the visit starts the new plan applies at once; after, it waits for the visitor's approval.
     applyDirectly = !startedVisit;
+    if (updatedPlan && (!latest || applyDirectly) && updatedPlan.stops.length) opportunityAnalysis = analyseOpportunities(updatedPlan);
+    const askMore = opportunityAnalysis?.best ? null : followUpQuestion(preferencesNow, language);
     answer = english
       ? [otherFacts || "Noted.", unchanged ? "Your current plan already suits you." : applyDirectly ? "I've updated your plan." : "I've prepared an updated plan; it's your call.",
-        followUpQuestion(preferencesNow, language)].filter(Boolean).join(" ")
+        askMore].filter(Boolean).join(" ")
       : (noted ? `سجّلت إن ${noted}، وأحسب الأسعار على الكل.` : otherFacts || "تمام.")
         + (noted && otherFacts ? ` ${otherFacts.replace(/^سجّلت /, "وسجّلت ")}` : "")
         + (tooYoungFor.length ? ` «${tooYoungFor.join("» و«")}» ما تناسب عمر أصغر طفل، فشلتها.` : "")
         + (unchanged ? " مسارك الحالي يناسبكم كما هو." : !latest ? " وبنيت لك مسارًا يناسبكم." : applyDirectly ? " وحدّثت جولتك على هذا." : " جهزت لك اقتراح مسار يناسبكم، والقرار لك.")
         + wantedNote
-        + ((q) => (q ? ` ${q}` : ""))(followUpQuestion(preferencesNow, language));
+        + (askMore ? ` ${askMore}` : "");
     assistantResultType = "TOOL_RESULT";
   } else if (comparePair) {
     const pair = comparePair.map((id) => site.activities.get(id)!);
@@ -534,7 +620,10 @@ export async function POST(request: Request, context: Context) {
     answer = `${line(first)} ${line(second)}${verdict ? ` ${verdict}.` : ""}${ageNote}`;
     assistantResultType = "TOOL_RESULT";
   } else if (decision.intent === "search") {
-    const ranked = searchActivities(visitorMessage, site, profile, session.catalogVersionId, guestSignal);
+    // The profile with what this message said (who is with them, their likes): the suggestions fit them.
+    // «قريب» is measured from where the visitor is (their position, else their stop or the gate).
+    const searchProfile = { ...planningProfile, start_zone: visitorOrigin()?.zone ?? planningProfile.start_zone };
+    const ranked = searchActivities(visitorMessage, site, searchProfile, session.catalogVersionId, guestSignal);
     // متابعة مثل «وكم سعرها؟» بعد ترشيح: النشاط المرشح سابقًا يتصدر النتائج.
     const asksDetail = /سعر|بكم|كم|متى|موعد|مواعيد|مد[ته]|عمر|يفتح|يبدا|يبدأ|price|when|how much|cost/i.test(visitorMessage);
     // «متى يفتح عرض الدلافين؟» is the dolphinarium: the same approximate match the directions tool uses.
@@ -555,7 +644,7 @@ export async function POST(request: Request, context: Context) {
         if (!isRecommendationQuery(visitorMessage) || /متى|مواعيد|وقت|يفتح|يبدأ|schedule/i.test(visitorMessage)) return ranked;
         // Rank without the planned stops, not filter the top five: a full plan can hold all five.
         const inRoute = new Set(currentPlan?.stops.map((stop) => stop.act_id) ?? []);
-        const fresh = inRoute.size ? searchActivities(visitorMessage, site, profile, session.catalogVersionId, guestSignal, inRoute) : ranked;
+        const fresh = inRoute.size ? searchActivities(visitorMessage, site, searchProfile, session.catalogVersionId, guestSignal, inRoute) : ranked;
         return fresh.length ? fresh : ranked;
       })();
     sources = searchResults;
@@ -577,6 +666,12 @@ export async function POST(request: Request, context: Context) {
         ? `I found ${sources.length} options, including ${searchResults.slice(0, 2).map((source) => `«${source.name}» in ${source.zoneName ?? source.zone}${asksSchedule ? ` (${formatSchedule(source.schedule)})` : ""}`).join(" and ")}.`
         : `لقيت لك ${sources.length} من الخيارات: ${searchResults.slice(0, 2).map((source) => `${source.name} في ${source.zoneName ?? source.zone}${asksSchedule ? ` (${formatSchedule(source.schedule)})` : ""}`).join("، ")}.`
       : "ما لقيت لك خيار يطابق طلبك في الكتالوج الحالي.";
+    // V9.1: children whose age was not said are not asked about. The age limit of what is shown is stated,
+    // so the suggestion is conditional on it and never assumed to fit.
+    if (!missingSubject && !focusSource && !english && planningProfile.companions_kids && planningProfile.youngest_child_age == null) {
+      const limited = searchResults.slice(0, 3).filter((source) => source.minAge != null && source.minAge > 0);
+      if (limited.length) answer = `${answer} ${limited.slice(0, 2).map((source) => `«${source.name}» من عمر ${source.minAge} وفوق`).join("، و")}.`;
+    }
     assistantResultType = "TOOL_RESULT";
     contextToPersist = mergeAssistantContext(contextToPersist, {
       lastSearchIds: searchResults.map((source) => source.id),
@@ -619,6 +714,18 @@ export async function POST(request: Request, context: Context) {
       contextChanged = true;
     } else {
       sources = namedDirectionTargets(visitorMessage, site, session.catalogVersionId);
+      // V9.1 «كيف أروح له؟»، «دلني عليها»: no place is named, so the destination is the item the visitor
+      // is looking at (sent by the client), else the one WANEES last suggested. Never a guess beyond that.
+      const pointsAtIt = /^(?:وين(?:ه|ها)?|وين مكان(?:ه|ها)|كيف (?:اروح|اوصل|نروح|نوصل)(?: ل(?:ه|ها)|ه|ها)?|دلني(?: علي(?:ه|ها))?|ودني(?: ل(?:ه|ها)| علي(?:ه|ها))?|وديني(?: ل(?:ه|ها))?|خذني(?: ل(?:ه|ها))?|take me there|where is it|how do i get there)$/.test(visitorMessage.replace(/[؟?!.،]/g, " ").replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/\s+/g, " ").trim().toLowerCase());
+      const pointedId = !sources.length && (focusItem || pointsAtIt) ? focusActivityId ?? focusLocationId ?? focusZoneId ?? (pointsAtIt ? storedContext?.lastSuggestedActivityId ?? null : null) : null;
+      if (pointedId) {
+        const activity = site.activities.get(pointedId);
+        const place = site.locations.get(pointedId);
+        const zone = site.zones.get(pointedId);
+        if (activity) sources = [{ ...sourceForActivity(activity, session.catalogVersionId), zoneName: site.zones.get(activity.zone)?.name ?? activity.zone }];
+        else if (place) sources = [sourceForLocation(place, site, session.catalogVersionId)];
+        else if (zone) sources = [{ kind: "zone" as const, id: zone.id, name: zone.name, zoneName: zone.name, sourceRef: `catalog:${session.catalogVersionId}/zone:${zone.id}` }];
+      }
       if (!sources.length) {
         // اسم نشاط تقريبي («عرض الدلافين») → نفس مطابقة الأنشطة المستخدمة في التعديل
         const activityId = findActivityTarget(visitorMessage, site, null, nowMin, null, new Set(site.activities.keys()))
@@ -802,8 +909,73 @@ export async function POST(request: Request, context: Context) {
       ? "توجّه الآن لأقرب موظف أمن أو نقطة معلومات وأعطهم وصف الطفل ولبسه. رفعت بلاغك لغرفة العمليات كأولوية."
       : "أفهم أن عندك مشكلة. رفعت طلبك للمشغّل مع إخفاء بيانات الاتصال الحساسة، وبيتابعونه من غرفة العمليات.";
     assistantResultType = "HANDOFF";
-  } else if (decision.intent === "shorten" || decision.intent === "remove" || decision.intent === "swap" || decision.intent === "add") {
+  } else if (decision.intent === "opportunity") {
+    const refused = opportunityAnswer === "no" && pendingOpportunityId ? site.activities.get(pendingOpportunityId) : null;
+    if (refused) {
+      // «لا شكرًا»: remembered for the rest of the visit, and nothing in the route changes.
+      declinedOpportunities.add(refused.id);
+      contextToPersist = mergeAssistantContext(contextToPersist, { declinedOpportunityIds: [...declinedOpportunities] });
+      contextChanged = true;
+      answer = english ? `No problem, I left «${refused.name_en ?? refused.name}» out. Your plan is unchanged.` : `تمام، ما أضفت «${refused.name}»، ومسارك مثل ما هو.`;
+      assistantResultType = "ANSWER";
+    } else if (!currentPlan) {
+      answer = english ? "You have no plan yet. Tell me who's with you and how long you have, and I'll build one." : "ما عندك مسار للحين. قل لي مين معك وكم عندكم وقت وأرتبها لك.";
+      assistantResultType = "CLARIFICATION";
+    } else {
+      opportunityAnalysis = analyseOpportunities(currentPlan, true);
+      const left = resourcesLine(opportunityAnalysis.resources);
+      answer = opportunityAnalysis.best
+        ? opportunityLine(opportunityAnalysis)
+        : `${left ? `${left}. ` : ""}ما لقيت شي يستاهل تضيفونه الحين، ومساركم مرتب مثل ما هو.`;
+      assistantResultType = "TOOL_RESULT";
+    }
+  } else if (decision.intent === "move") {
+    // V9.1 «خلها قبل المطعم»: the same route in a new order. Nothing is added or dropped.
+    const moved = decision.targetId ? site.activities.get(decision.targetId) : undefined;
+    const anchor = decision.anchorId ? site.activities.get(decision.anchorId) : undefined;
+    const where = decision.movePosition === "after" ? "بعد" : "قبل";
     if (!currentPlan) {
+      answer = "نبني لك المسار أولًا، وبعدها أرتب محطاته مثل ما تبي.";
+      assistantResultType = "CLARIFICATION";
+    } else if (!moved || !anchor) {
+      const options = decision.ambiguousTargetIds?.slice(0, 3).flatMap((id) => {
+        const activity = site.activities.get(id);
+        return activity ? [sourceForActivity(activity, session.catalogVersionId)] : [];
+      }) ?? [];
+      answer = options.length ? `تقصد «${options.map((option) => option.name).join("» أو «")}»؟` : !moved ? "أي محطة تبي أنقلها؟" : `تبي «${moved.name}» قبل أو بعد أي محطة؟`;
+      assistantResultType = "CLARIFICATION";
+    } else {
+      const result = moveStop(site, planningProfile, structuredClone(currentPlan), nowMin, moved.id, anchor.id, decision.movePosition ?? "before");
+      if (result.plan) {
+        updatedPlan = result.plan;
+        sources = sourceRowsForPlan(updatedPlan, site, session.catalogVersionId);
+        answer = `جهزت اقتراحًا يرتب «${moved.name}» ${where} «${anchor.name}» مع تحديث المواعيد. ما راح يتغيّر مسارك إلا بموافقتك.`;
+      } else {
+        answer = result.reason === "already_there" ? `«${moved.name}» أصلًا ${where} «${anchor.name}» في مسارك.`
+          : result.reason === "not_upcoming" ? "أقدر أرتب المحطات الجاية فقط؛ اللي بدأت أو خلصت تبقى مكانها."
+          : `ما يمشي هالترتيب: «${result.blockedBy ?? moved.name}» موعدها ثابت أو تطلع عن وقت زيارتكم. مسارك مثل ما هو.`;
+        assistantResultType = "ANSWER";
+      }
+    }
+  } else if (decision.intent === "shorten" || decision.intent === "remove" || decision.intent === "swap" || decision.intent === "add") {
+    const firstStop = !currentPlan && decision.intent === "add" && decision.targetId ? site.activities.get(decision.targetId) : undefined;
+    if (firstStop) {
+      // V9.1 «الثانية أحلى، أضفها» before any route exists: the route starts from that choice. It is the
+      // visitor's first plan (shown and stored, then theirs to approve), built around what they picked.
+      const around = buildRoute(site, { ...planningProfile, must_include: [...new Set([...planningProfile.must_include, firstStop.id])] });
+      if (around.stops.some((stop) => stop.act_id === firstStop.id)) {
+        updatedPlan = around;
+        sources = sourceRowsForPlan(updatedPlan, site, session.catalogVersionId);
+        const others = around.stops.length - 1;
+        answer = others > 0
+          ? `أضفت «${firstStop.name}» وبنيت حولها جولة من ${stationsCount(around.stops.length)} تناسبكم. عدّلها مثل ما تبي.`
+          : `أضفت «${firstStop.name}» وصارت أول محطة في مسارك.`;
+        assistantResultType = "TOOL_RESULT";
+      } else {
+        answer = `ما قدرت أدخل «${firstStop.name}» ضمن وقتكم أو ميزانيتكم أو عمر الأطفال.`;
+        assistantResultType = "CLARIFICATION";
+      }
+    } else if (!currentPlan) {
       answer = decision.intent === "add"
         ? "نبني لك المسار أولًا، وبعدها أقدر أضيف نشاطًا بعد التحقق من الوقت والميزانية."
         : "نبني لك المسار أولًا، وبعدها أقدر أشيل أو أبدّل أي محطة.";
@@ -830,10 +1002,37 @@ export async function POST(request: Request, context: Context) {
       }
       assistantResultType = "CLARIFICATION";
     } else {
-      const modification = applyAgentModification(decision, site, planningProfile, structuredClone(currentPlan), nowMin, live?.events);
+      const modification = applyAgentModification(decision, site, planningProfile, structuredClone(currentPlan), nowMin, live?.events, { keepFree: spoken });
       updatedPlan = modification.plan;
       const addSucceeded = decision.intent !== "add" || Boolean(decision.targetId && updatedPlan?.stops.some((stop) => stop.act_id === decision.targetId));
-      if (!updatedPlan || !addSucceeded) {
+      // V9.1: a complaint read as a request («المطعم غالي») becomes a swap only when the engine really
+      // replaces that very stop. Otherwise nothing about the route is proposed: the visitor sees the
+      // cheaper or closer options that fit in its place, and decides.
+      const impliedChange = implied && decision.intent === "swap" && updatedPlan ? diffPlans(currentPlan, updatedPlan) : null;
+      const impliedSwapMissed = Boolean(implied && decision.intent === "swap" && decision.targetId
+        && (!impliedChange || !("replacementId" in modification && modification.replacementId)
+          || impliedChange.removed.length !== 1 || impliedChange.removed[0].id !== decision.targetId || impliedChange.added.length !== 1));
+      if (impliedSwapMissed) {
+        updatedPlan = null;
+        const target = site.activities.get(decision.targetId!)!;
+        const options = listAlternatives(site, planningProfile, currentPlan, target.id, nowMin, decision.preferenceHint, decision.moodHint);
+        sources = options.map(({ activity, reasons }) => ({
+          ...sourceForActivity(activity, session.catalogVersionId),
+          zoneName: site.zones.get(activity.zone)?.name ?? activity.zone,
+          reasons,
+          swapFor: target.id,
+          swapForName: target.name,
+        }));
+        const kind = implied!.need === "cheaper" ? "أوفر" : "أقرب";
+        answer = options.length
+          ? `هذي خيارات ${kind} تدخل مكان «${target.name}»: ${options.map(({ activity }) => `«${activity.name}»`).join(" أو ")}. اختر وحدة وأبدّلها لك.`
+          : `ما لقيت خيارًا ${kind} يدخل مكان «${target.name}» ضمن وقتكم وميزانيتكم.`;
+        assistantResultType = "TOOL_RESULT";
+        if (options.length) {
+          contextToPersist = mergeAssistantContext(contextToPersist, { lastSearchIds: options.map(({ activity }) => activity.id), lastSuggestedActivityId: options[0].activity.id });
+          contextChanged = true;
+        }
+      } else if (!updatedPlan || !addSucceeded) {
         updatedPlan = null;
         const addRefusal = ("reason" in modification ? modification.reason : undefined)
           ?? modification.plan?.explanations.slice(currentPlan?.explanations.length ?? 0).find((line) => line.startsWith("ما قدرت أضيف «"));
@@ -859,16 +1058,60 @@ export async function POST(request: Request, context: Context) {
       } else {
         answer = "ما لقيت بديلًا مناسبًا بنفس القيود، فجهزت اقتراحًا يستبعد المحطة ويعيد ترتيب المسار. القرار لك.";
       }
-      sources = sourceRowsForPlan(updatedPlan, site, session.catalogVersionId);
+      if (updatedPlan) sources = sourceRowsForPlan(updatedPlan, site, session.catalogVersionId);
     }
   } else {
     answer = "وضح لي وش في بالك شوي. تبي ترشيح، اتجاهات، أو تغيير في مسارك؟";
     assistantResultType = "CLARIFICATION";
   }
 
-  if (updatedPlan && latest && decision.intent === "build") {
+  // V9.1: on a spoken channel (the live call and the browser-voice fallback), a direct command
+  // («أضف الزرافات», «شيل العرض», «خلها قبل المطعم») is the visitor's
+  // own decision and is applied at once, with no second approval, when the engine's result is exactly what
+  // was asked. A change the engine had to choose (which replacement, which stop to drop to make room) stays
+  // a proposal, and so does every change made from the chat, where the card's button approves it.
+  let appliedDirectChange = false;
+  if (updatedPlan && latest && currentPlan && !applyDirectly && spoken && ["add", "remove", "swap", "move"].includes(decision.intent)) {
+    const change = diffPlans(currentPlan, updatedPlan);
+    const only = (items: Array<{ id: string }>, id: string | undefined) => items.length === 1 && items[0].id === id;
+    const exact = decision.intent === "move" ? !change.added.length && !change.removed.length
+      : decision.intent === "add" ? only(change.added, decision.targetId) && !change.removed.length
+      : decision.intent === "remove" ? only(change.removed, decision.targetId) && !change.added.length
+      : Boolean(decision.replacementId) && only(change.removed, decision.targetId) && only(change.added, decision.replacementId);
+    if (exact) {
+      applyDirectly = true;
+      appliedDirectChange = true;
+      const targetName = decision.targetId ? site.activities.get(decision.targetId)?.name ?? "" : "";
+      const placed = updatedPlan.stops.find((stop) => stop.act_id === (decision.intent === "swap" ? decision.replacementId : decision.targetId));
+      answer = decision.intent === "add" ? `أضفت «${targetName}» لمسارك الساعة ${clock12(placed?.start ?? nowMin)}.`
+        : decision.intent === "remove" ? `شلت «${targetName}» من مسارك ورتبت الباقي.`
+        : decision.intent === "swap" ? `بدلت «${targetName}» بـ«${placed?.name ?? ""}» في مسارك.`
+        : `رتبت «${targetName}» ${decision.movePosition === "after" ? "بعد" : "قبل"} «${decision.anchorId ? site.activities.get(decision.anchorId)?.name ?? "" : ""}» وحدّثت المواعيد.`;
+      // Removing a stop frees time: worth one look for something that fits it.
+      if (decision.intent === "remove") opportunityAnalysis = analyseOpportunities(updatedPlan);
+    }
+  }
+  if (updatedPlan && latest && decision.intent === "build" && !applyDirectly) {
     answer = `جهزت لك اقتراح مسار جديد من ${stationsCount(updatedPlan.stops.length)} حسب تفضيلاتك. راجعه وطبّقه إذا ناسبك؛ مسارك الحالي ما تغيّر.`;
   }
+  // The said hours and the opening hours differ: one honest sentence, never a silent change.
+  if (resolvedWindow && updatedPlan && (decision.intent === "build" || decision.intent === "profile")) {
+    const note = windowNote(resolvedWindow, { from: openingMinute, to: closingMinute }, english ? "en" : "ar");
+    if (note) answer = `${answer} ${note}`;
+  }
+  // One opportunity, offered once, with the reason from the data; the visitor decides.
+  const offeredNow = opportunityAnalysis?.best ?? null;
+  if (offeredNow) {
+    if (decision.intent !== "opportunity" && !english) answer = `${answer} ${opportunityLine(opportunityAnalysis!)}`;
+    offeredOpportunities.add(offeredNow.id);
+    contextToPersist = mergeAssistantContext(contextToPersist, { lastOpportunityId: offeredNow.id, offeredOpportunityIds: [...offeredOpportunities], lastSuggestedActivityId: offeredNow.id });
+    contextChanged = true;
+  }
+  // Remaining time and budget for any reply about the route (the engine's numbers; estimates say so).
+  const resourcePlan = updatedPlan && (!latest || applyDirectly) ? updatedPlan : currentPlan;
+  const resources = opportunityAnalysis?.resources
+    ?? (resourcePlan && ["build", "profile", "add", "remove", "swap", "shorten", "move", "status", "explain", "opportunity"].includes(decision.intent)
+      ? remainingResources(site, planningProfile, resourcePlan, nowMin) : null);
 
   // ————— الصياغة الشخصية: المحرك قرّر، والنموذج يصيغ لهذا الزائر تحديدًا ثم يُفحص الإسناد —————
   const proposalPending = Boolean(updatedPlan && latest && !applyDirectly);
@@ -915,10 +1158,14 @@ export async function POST(request: Request, context: Context) {
     ...(pendingDiff ? { اقتراح_بانتظار_موافقة_الزائر: { يضيف: pendingDiff.added.map((item) => item.name), يشيل: pendingDiff.removed.map((item) => item.name), يغير_موعد: pendingDiff.moved.map((item) => item.name) } } : {}),
     ...(updatedPlan && (!latest || applyDirectly) ? { مسار_جديد_محفوظ: updatedPlan.stops.map((stop) => `${String(Math.floor(stop.start / 60)).padStart(2, "0")}:${String(stop.start % 60).padStart(2, "0")} ${stop.name}`) } : {}),
     ...(nextAfter ? { المحطة_التالية: nextAfter.name } : {}),
+    ...(appliedDirectChange ? { تعديل_نُفّذ_بأمر_الزائر: true } : {}),
+    ...(implied ? { مقصد_الزائر: implied.need === "cheaper" ? "يبي خيار أوفر" : implied.need === "closer" ? "يبي خيار أقرب" : "يبي نشاط أكثر تفاعلًا" } : {}),
+    ...(resolvedWindow && updatedPlan ? { نافذة_الزيارة: { من: clock12(planningProfile.start_min), إلى: clock12(planningProfile.start_min + planningProfile.duration_min), ...(resolvedWindow.fit !== "inside" ? { ملاحظة: windowNote(resolvedWindow, { from: openingMinute, to: closingMinute }) } : {}) } } : {}),
+    ...(opportunityAnalysis ? opportunityFacts(opportunityAnalysis) : resources ? { الموارد_المتبقية: opportunityFacts({ resources, best: null, others: [] }).الموارد_المتبقية } : {}),
     ...(directionsBrief ? { اتجاهات_المشي: { من: directionsBrief.originName, إلى: directionsBrief.targetName, دقائق_المشي: directionsBrief.totalWalkMin, مرورًا_بـ: directionsBrief.via, تجنبنا_زحمة: directionsBrief.avoided, زحمة_على_الطريق: directionsBrief.crowdedOnRoute } } : {}),
     ...(decision.intent === "help" ? { تحويل_للمشغل: "تم فتح بلاغ لفريق العمليات" } : {}),
   };
-  const redactedMessage = redactConversationText(visitorMessage);
+  const redactedMessage = redactConversationText(saidMessage);
   // البلاغات والطوارئ تبقى بنصها الحتمي حرفيًا؛ ما نترك صياغتها للنموذج.
   if (channel !== "call" && decision.intent !== "help" && !typedProposalDecision && !guardTopic) {
     const composed = await composeReply({
@@ -930,7 +1177,15 @@ export async function POST(request: Request, context: Context) {
       visitorBrief,
       facts,
       history,
-      channel: channel === "voice" ? "voice" : "text",
+      channel: atKiosk ? "kiosk" : channel === "voice" ? "voice" : "text",
+      // What the app shows with this reply, so the words point at it instead of repeating it.
+      screen: [
+        proposalPending ? "بطاقة اقتراح التعديل بزرّي الاعتماد وإبقاء المسار" : null,
+        updatedPlan && !proposalPending ? "بطاقة الجدول بمحطاته ومواعيدها" : null,
+        offeredNow ? `بطاقة الفرصة «${offeredNow.name}» بزر «أضف لمساري»` : null,
+        !updatedPlan && sources.length && ["search", "location", "alternatives", "schedule", "crowd", "rest"].includes(decision.intent) ? `بطاقات (${Math.min(5, sources.length)}) بأزرارها` : null,
+        directionsBrief ? "زر «دلّني» يفتح التوجيه التفاعلي على الخريطة" : null,
+      ].filter(Boolean).join("؛ ") || "نص الرد فقط",
       proposalPending,
       // Every stop a pending proposal removes must be named in the reply, not only in the card.
       mustMention: decision.intent === "profile" ? profileMentions
@@ -983,8 +1238,8 @@ export async function POST(request: Request, context: Context) {
             create: updatedPlan!.stops.map((stop, index) => ({
               activityId: dbActivityIds.get(stop.act_id)!,
               sequence: index,
-              startsAt: dateForPlanMinute(base, profile.start_min, stop.start),
-              endsAt: dateForPlanMinute(base, profile.start_min, stop.end),
+              startsAt: dateForPlanMinute(base, planningProfile.start_min, stop.start),
+              endsAt: dateForPlanMinute(base, planningProfile.start_min, stop.end),
               walkMin: stop.walk_min,
               waitMin: stop.wait_min,
               score: updatedPlan!.score,
@@ -1003,7 +1258,7 @@ export async function POST(request: Request, context: Context) {
       }
       await tx.conversationTurn.createMany({
         data: [
-          { sessionId: session.id, role: "user", redactedContent: redactConversationText(visitorMessage), retentionExpiresAt },
+          { sessionId: session.id, role: "user", redactedContent: redactedMessage, retentionExpiresAt },
           { sessionId: session.id, role: "assistant", redactedContent: answer, retentionExpiresAt },
         ],
       });
@@ -1024,7 +1279,7 @@ export async function POST(request: Request, context: Context) {
             sessionId: session.id,
             eventId: session.eventId,
             category: "visitor_problem",
-            redactedMessage: redactConversationText(visitorMessage),
+            redactedMessage,
           },
         });
         handoffId = handoff.id;
@@ -1051,7 +1306,7 @@ export async function POST(request: Request, context: Context) {
     await prisma.$transaction(async (tx) => {
       await tx.conversationTurn.createMany({
         data: [
-          { sessionId: session.id, role: "user", redactedContent: redactConversationText(visitorMessage), retentionExpiresAt },
+          { sessionId: session.id, role: "user", redactedContent: redactedMessage, retentionExpiresAt },
           { sessionId: session.id, role: "assistant", redactedContent: answer, retentionExpiresAt },
         ],
       });
@@ -1072,7 +1327,7 @@ export async function POST(request: Request, context: Context) {
             sessionId: session.id,
             eventId: session.eventId,
             category: "visitor_problem",
-            redactedMessage: redactConversationText(visitorMessage),
+            redactedMessage,
           },
         });
         handoffId = handoff.id;
@@ -1123,8 +1378,23 @@ export async function POST(request: Request, context: Context) {
       understanding: {
         language,
         assumptions: updatedPlan && !proposalPayload ? planAssumptions(preferencesNow, language) : [],
-        question: updatedPlan && !proposalPayload ? followUpQuestion(preferencesNow, language) : null,
+        question: updatedPlan && !proposalPayload && !offeredNow ? followUpQuestion(preferencesNow, language) : null,
+        ...(implied ? { implied: implied.need } : {}),
       },
+      // V9.1: the state of the route after this reply, so the client never has to guess it from the text.
+      // «saved» = the visitor's active route in the database; a proposal is separate and waits for them.
+      plan: {
+        status: proposalPayload ? "proposal_pending" : updatedPlan ? "saved" : latest ? "unchanged" : "none",
+        changedBy: updatedPlan && !proposalPayload ? (appliedDirectChange ? "visitor_command" : "engine") : null,
+      },
+      resources,
+      opportunity: offeredNow ? {
+        ...sourceForActivity(site.activities.get(offeredNow.id)!, session.catalogVersionId),
+        zoneName: offeredNow.zoneName,
+        reasons: offeredNow.reasons,
+        kind: "activity" as const,
+        opportunity: { kind: offeredNow.kind, offering: offeredNow.offering ?? null, groupCostSar: offeredNow.groupCostSar, extraWalkMin: offeredNow.extraWalkMin, startsAt: clock12(offeredNow.startsAtMinute), beforeStopName: offeredNow.beforeStopName, trending: offeredNow.trending },
+      } : null,
       // للمكالمة الحية فقط: الحقائق المختصرة التي يُسمح للصوت أن ينطقها.
       ...(channel === "call" ? { facts } : {}),
     }, {

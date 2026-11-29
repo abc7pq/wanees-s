@@ -52,6 +52,24 @@ export type Schedule =
   | { type: "slots"; slots: number[] }
   | { type: "continuous"; from: number; to: number };
 
+/**
+ * Something sold or offered inside an activity (V9.1): a dish, a drink, a product, a small shop or a short
+ * experience. Organizer-supplied only. `trending` is a claim the organizer makes and `trend_note` says what
+ * it rests on; WANEES never marks anything as trending by itself.
+ */
+export interface Offering {
+  id: string;
+  name: string;
+  name_en?: string;
+  kind: "product" | "dish" | "drink" | "dessert" | "shop" | "experience";
+  /** Price of one, in the catalog currency, when the organizer published it. */
+  price?: number;
+  description?: string;
+  tags?: string[];
+  trending?: boolean;
+  trend_note?: string;
+}
+
 export interface Activity {
   id: string;
   name: string;
@@ -75,6 +93,10 @@ export interface Activity {
   description?: string;
   description_en?: string;
   highlights?: string[];
+  /** What is sold or offered inside (V9.1); empty when the organizer published none. */
+  offerings?: Offering[];
+  /** The organizer marked the whole activity as trending this season. */
+  trending?: boolean;
   moods: string[];
   popularity: number;
   schedule: Schedule;
@@ -159,7 +181,8 @@ export type CrowdEvent =
   | { type: "crowd_spike"; zone: string; level?: number; until_hour?: number; measured?: boolean }
   | { type: "delay"; activity: string; minutes: number }
   | { type: "cancel"; activity: string }
-  | { type: "user_skip"; activity: string }
+  /** `keep_free`: the freed time is left free instead of being filled with another activity (V9.1). */
+  | { type: "user_skip"; activity: string; keep_free?: boolean }
   | { type: "user_add"; activity: string }
   | { type: "user_shorten" }
   | { type: "swap"; activity: string; replacement: string };

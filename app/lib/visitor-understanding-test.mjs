@@ -85,7 +85,10 @@ assert.deepEqual(mergeModelUnderstanding("x", base, { not: "valid" }), base, "in
 // Applying: facts accumulate across messages; children imply a family; avoid removes a like.
 let prefs = applyUnderstanding(null, understandMessage("معي عيالي")).preferences;
 assert.equal(prefs.companions, "عائلة وأطفال");
-assert.equal(followUpQuestion(prefs), "كم عمر أصغر طفل معكم؟ عشان أستبعد اللي ما يناسبه.");
+// V9.1 («استنتج أكثر مما تسأل»): children of unknown age are not asked about. The plan leaves out
+// age-limited activities, and says so as an assumption the visitor can correct in one sentence.
+assert.equal(followUpQuestion(prefs), null, "no age question: the plan is useful and safe without it");
+assert.deepEqual(planAssumptions(prefs).find((item) => item.key === "safety"), { key: "safety", label: "بدون أنشطة مقيّدة بعمر (ما ذكرت أعمار الأطفال)", message: "أصغر طفل عمره 8 سنين" });
 const step = applyUnderstanding(prefs, understandMessage("ولدي عمره 6 ويحب الطيران"));
 prefs = step.preferences;
 assert.deepEqual(prefs.childAges, [6]);
@@ -94,6 +97,7 @@ assert.equal(prefs.partySize, 3);
 assert.deepEqual(decodeLikes(prefs.likes), [{ who: "son", tag: "طيران" }]);
 assert.ok(step.changed.includes("youngestChildAge") && step.changed.includes("likes"));
 assert.equal(followUpQuestion(prefs), null, "ages known: no question");
+assert.equal(planAssumptions(prefs).find((item) => item.key === "safety"), undefined, "ages known: nothing is assumed about them");
 prefs = applyUnderstanding(prefs, understandMessage("بدون طيران")).preferences;
 assert.deepEqual(prefs.likes, []);
 assert.deepEqual(prefs.avoidTags, ["طيران"]);

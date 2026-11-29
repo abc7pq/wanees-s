@@ -604,7 +604,9 @@ export function replan(
   } else if (events.length > 0 && events.every((event) => event.type === "crowd_spike" && event.measured)) {
     return itinerary;
   }
-  const rest = shorten ? [] : scheduleTail(site, p, nowMin, curZone, curTime, [...fixed, ...feasible], skip, priorityAdds);
+  // «شيل …» said aloud removes that stop and nothing else: the freed time stays the visitor's.
+  const keepFree = events.some((event) => event.type === "user_skip" && event.keep_free);
+  const rest = shorten || keepFree ? [] : scheduleTail(site, p, nowMin, curZone, curTime, [...fixed, ...feasible], skip, priorityAdds);
   const newStops = [...fixed, ...feasible, ...rest];
   for (const activityId of priorityAdds) {
     const activity = site.activities.get(activityId);
@@ -748,6 +750,60 @@ function retimeFuture(site: Site, p: Profile, fixed: Stop[], future: Stop[], now
   return feasible;
 }
 
+export type MoveStopResult =
+  | { plan: Itinerary; reason?: undefined }
+  | { plan: null; reason: "not_upcoming" | "same_stop" | "already_there" | "does_not_fit"; blockedBy?: string };
+
+/**
+ * «خلها قبل المطعم»: the same route with one upcoming stop moved before or after another (V9.1).
+ * Nothing is added and nothing is dropped; every upcoming stop is re-timed in the new order. When a
+ * fixed-time show or the end of the visit makes the order impossible, the route is left as it is and
+ * the stop that does not fit is named.
+ */
+export function moveStop(
+  site: Site,
+  p: Profile,
+  itinerary: Itinerary,
+  nowMin: number,
+  moveId: string,
+  anchorId: string,
+  position: "before" | "after",
+): MoveStopResult {
+  if (moveId === anchorId) return { plan: null, reason: "same_stop" };
+  const fixed = itinerary.stops.filter((stop) => stop.start < nowMin);
+  const future = itinerary.stops.filter((stop) => stop.start >= nowMin);
+  const moved = future.find((stop) => stop.act_id === moveId);
+  if (!moved || !future.some((stop) => stop.act_id === anchorId)) return { plan: null, reason: "not_upcoming" };
+  const order = future.filter((stop) => stop.act_id !== moveId);
+  const anchorIndex = order.findIndex((stop) => stop.act_id === anchorId);
+  order.splice(position === "before" ? anchorIndex : anchorIndex + 1, 0, moved);
+  if (order.every((stop, index) => stop.act_id === future[index].act_id)) return { plan: null, reason: "already_there" };
+  const retimed: Stop[] = [];
+  let previous = fixed.at(-1);
+  for (const stop of order) {
+    const act = site.activities.get(stop.act_id);
+    if (!act) return { plan: null, reason: "does_not_fit", blockedBy: stop.name };
+    const walk = site.travelMin(previous?.zone ?? p.start_zone, stop.zone);
+    const arrive = Math.max((previous?.end ?? p.start_min) + walk, nowMin);
+    const start = slotStart(act, arrive);
+    if (start === null || start + act.duration_min > endMin(p)) return { plan: null, reason: "does_not_fit", blockedBy: stop.name };
+    const next = { ...stop, start, end: start + act.duration_min, walk_min: walk, wait_min: Math.max(0, start - arrive) };
+    retimed.push(next);
+    previous = next;
+  }
+  const stops = [...fixed, ...retimed];
+  const anchorName = retimed.find((stop) => stop.act_id === anchorId)?.name ?? "";
+  return {
+    plan: {
+      stops,
+      unfulfilled: itinerary.unfulfilled,
+      explanations: [...itinerary.explanations, `رتّبنا «${moved.name}» ${position === "before" ? "قبل" : "بعد"} «${anchorName}» وأعدنا حساب المواعيد.`],
+      score: evaluate(site, p, stops),
+      total_cost: stops.reduce((sum, stop) => sum + stop.price, 0),
+    },
+  };
+}
+
 /** اختيار بديل لنشاط — يستخدمه التبديل بالمحادثة، ويدعم تفضيل مزاج مثل «أهدى» */
 export function pickSwap(
   site: Site,
@@ -784,6 +840,10 @@ export function rankSwaps(
     if (aid === targetId || taken.has(aid)) continue;
     if (!eligible(site, cand, p)) continue;
     if (moodHint && !cand.moods.includes(moodHint)) continue;
+    // V9.1: «أرخص» means cheaper than the stop it replaces, and a meal is replaced by a meal
+    // («المطعم غالي» asks for a cheaper restaurant, not for a free workshop in its place).
+    if (preferenceHint === "cheap" && cand.price >= act.price) continue;
+    if (preferenceHint && act.type === "food" && cand.type !== "food") continue;
     if (Math.abs(cand.duration_min - act.duration_min) > 25) continue;
     // remainBudget is what the group has left; prices are per head.
     if (remainBudget != null && (cand.price - act.price) * partySize(p) > remainBudget) continue;

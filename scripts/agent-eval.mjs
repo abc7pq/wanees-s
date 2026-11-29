@@ -114,7 +114,9 @@ function check(personaName, msg, res, expect = {}) {
   const raw = digits(JSON.stringify({ sources: data.sources, itinerary: data.itinerary, proposal: data.proposal, next: data.next, clock: data.clock, ui: data.ui, facts: data.facts, directions: data.directions, plan: expect.plan, prefs: expect.prefs }));
   // catalog times are stored as minutes after midnight; the reply shows HH:MM
   const asClock = (raw.match(/\d+/g) ?? []).map(Number).flatMap((n) => n <= 24 ? [n * 60, n] : [n]).filter((n) => n >= 0 && n <= 1500).map((n) => `${String(Math.floor(n / 60) % 24).padStart(2, "0")}:${String(n % 60).padStart(2, "0")}`);
-  const corpus = raw + " " + asClock.join(" ");
+  // The visitor's clock is 12-hour («7:00 م»): the same minutes are also accepted with that face.
+  const asClock12 = (raw.match(/\d+/g) ?? []).map(Number).flatMap((n) => n <= 24 ? [n * 60, n] : [n]).filter((n) => n >= 0 && n <= 1500).map((n) => `${Math.floor(n / 60) % 12 || 12}:${String(n % 60).padStart(2, "0")}`);
+  const corpus = raw + " " + asClock.join(" ") + " " + asClock12.join(" ");
   const nums = digits(reply).match(/\d+(?:[.:]\d+)?/g) ?? [];
   const ungrounded = nums.filter((n) => !corpus.includes(n) && !(expect.allowNumbers ?? []).includes(n));
   if (ungrounded.length) problems.push(`ungrounded numbers: ${ungrounded.join(",")}`);

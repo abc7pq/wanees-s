@@ -10,6 +10,7 @@ export type PendingStopChange = {
 /** «وش رايك في الزرافات؟» answered in a call: an activity key and a 1–5 number, nothing else. */
 export type StopFeedback = { activityKey: string; rating: number; atMinute: number };
 const MAX_STOP_FEEDBACK = 12;
+const MAX_OPPORTUNITY_IDS = 24;
 
 export type AssistantContext = {
   version: 1;
@@ -23,6 +24,12 @@ export type AssistantContext = {
   stopFeedback: StopFeedback[];
   /** Live calls started in this visit, so a later call resumes instead of greeting from scratch. */
   callCount: number;
+  /** V9.1: proactive suggestions (activity ids) the visitor said no to in this visit; never offered again. */
+  declinedOpportunityIds: string[];
+  /** V9.1: suggestions already made once in this visit; not pushed again unless the visitor asks. */
+  offeredOpportunityIds: string[];
+  /** The suggestion waiting for an answer, so «لا شكرًا» right after it is understood as a refusal. */
+  lastOpportunityId?: string;
   updatedAt: string;
 };
 
@@ -59,8 +66,8 @@ function readSpokenPosition(value: unknown): AssistantContext["spokenPosition"] 
   return typeof zone === "string" && zone.length <= 120 && typeof at === "string" && Number.isFinite(Date.parse(at)) ? { zone, at } : undefined;
 }
 
-function stringArray(value: unknown) {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string").slice(0, 8) : [];
+function stringArray(value: unknown, max = 8) {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.length <= 120).slice(-max) : [];
 }
 
 export function readAssistantContext(value: unknown, expiresAt: Date | null | undefined, now = new Date()): AssistantContext | null {
@@ -75,14 +82,17 @@ export function readAssistantContext(value: unknown, expiresAt: Date | null | un
     spokenPosition: readSpokenPosition(raw.spokenPosition),
     stopFeedback: readStopFeedback(raw.stopFeedback),
     callCount: typeof raw.callCount === "number" && Number.isInteger(raw.callCount) && raw.callCount >= 0 ? Math.min(raw.callCount, 1000) : 0,
+    declinedOpportunityIds: stringArray(raw.declinedOpportunityIds, MAX_OPPORTUNITY_IDS),
+    offeredOpportunityIds: stringArray(raw.offeredOpportunityIds, MAX_OPPORTUNITY_IDS),
+    lastOpportunityId: typeof raw.lastOpportunityId === "string" && raw.lastOpportunityId.length <= 120 ? raw.lastOpportunityId : undefined,
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : expiresAt.toISOString(),
   };
 }
 
 export function mergeAssistantContext(
   current: AssistantContext | null,
-  patch: Partial<Pick<AssistantContext, "lastSearchIds" | "lastLocationIds" | "lastSuggestedActivityId" | "stopFeedback" | "callCount">>
-    & { pendingStopChange?: PendingStopChange | null; spokenPosition?: AssistantContext["spokenPosition"] | null },
+  patch: Partial<Pick<AssistantContext, "lastSearchIds" | "lastLocationIds" | "lastSuggestedActivityId" | "stopFeedback" | "callCount" | "declinedOpportunityIds" | "offeredOpportunityIds">>
+    & { pendingStopChange?: PendingStopChange | null; spokenPosition?: AssistantContext["spokenPosition"] | null; lastOpportunityId?: string | null },
   now = new Date(),
 ) {
   const next: AssistantContext = {
@@ -94,6 +104,9 @@ export function mergeAssistantContext(
     spokenPosition: patch.spokenPosition === undefined ? current?.spokenPosition : patch.spokenPosition ?? undefined,
     stopFeedback: patch.stopFeedback ? readStopFeedback(patch.stopFeedback) : current?.stopFeedback ?? [],
     callCount: patch.callCount ?? current?.callCount ?? 0,
+    declinedOpportunityIds: patch.declinedOpportunityIds ? [...new Set(patch.declinedOpportunityIds)].slice(-MAX_OPPORTUNITY_IDS) : current?.declinedOpportunityIds ?? [],
+    offeredOpportunityIds: patch.offeredOpportunityIds ? [...new Set(patch.offeredOpportunityIds)].slice(-MAX_OPPORTUNITY_IDS) : current?.offeredOpportunityIds ?? [],
+    lastOpportunityId: patch.lastOpportunityId === undefined ? current?.lastOpportunityId : patch.lastOpportunityId ?? undefined,
     updatedAt: now.toISOString(),
   };
   return next;

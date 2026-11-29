@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { searchActivities, visitProgress } from "@/lib/assistant";
-import { buildVisitorBrief, type VisitMemory } from "@/lib/agent-persona";
+import { capabilitiesBlock } from "@/lib/app-capabilities";
+import { constraintsBlock, feedbackBlock, opportunitiesBlock, planBlock, proposalBlock, resourcesBlock, visitorBlock } from "@/lib/agent-context";
+import { findOpportunities } from "@/lib/opportunities";
 import { loadVisitorAgentState } from "@/lib/agent-state";
 import { contextExpiresAt, mergeAssistantContext, readAssistantContext } from "@/lib/assistant-context";
 import { buildCallInstructions, callGreeting, createRealtimeClientSecret, realtimeAvailable, type RecentTurn } from "@/lib/realtime-session";
@@ -22,8 +24,9 @@ function noStore(response: NextResponse) {
 }
 
 // يبدأ مكالمة صوتية حية مخصصة لهذا الزائر: يرجع مفتاحًا مؤقتًا (دقيقتان) لجلسة WebRTC.
-// v7: المكالمة تعرف وش صار في الزيارة (المحطة الحالية والمنتهية، الموقع، آخر الحديث، التقييمات)
-// وتكمّل من حيث توقفت؛ وزائر بلا مسار يُستقبل بسوالف المرشد لا بمسار مفروض.
+// V9.1: المكالمة تبدأ بسياق كامل من حالة المشروع الفعلية (§07): ملف الزائر، موقعه، قيود زيارته، مساره
+// وحالة اعتماده، الوقت والميزانية المتبقيان، إمكانيات التطبيق، حالة الشاشة، الفرص، آخر الحديث، تقييماته،
+// والاقتراح المفتوح. تكمّل من حيث توقفت؛ وزائر بلا مسار يُستقبل بتحية قصيرة لا باستبيان.
 export async function POST(request: Request, context: Context) {
   const { eventSlug } = await context.params;
   if (!getVisitorToken(request)) return jsonError(request, "SESSION_TOKEN_REQUIRED", "يلزم رمز جلسة الزيارة.", 401);
@@ -57,7 +60,7 @@ export async function POST(request: Request, context: Context) {
   const stopFeedback = assistantContext.stopFeedback
     .map((item) => ({ name: site.activities.get(item.activityKey)?.name ?? "", rating: item.rating }))
     .filter((item) => item.name);
-  const [turnRows, dismissed, accepted] = await Promise.all([
+  const [turnRows, dismissed, accepted, openProposal] = await Promise.all([
     prisma.conversationTurn.findMany({
       where: { sessionId: session.id, retentionExpiresAt: { gt: now } },
       orderBy: { createdAt: "desc" },
@@ -66,6 +69,11 @@ export async function POST(request: Request, context: Context) {
     }),
     prisma.itinerary.findFirst({ where: { sessionId: session.id, status: "dismissed", decisionAt: { not: null } }, orderBy: { decisionAt: "desc" }, select: { decisionAt: true } }),
     prisma.itinerary.findFirst({ where: { sessionId: session.id, generatedReason: { endsWith: "_accepted" } }, orderBy: { generatedAt: "desc" }, select: { generatedAt: true } }),
+    prisma.itinerary.findFirst({
+      where: { sessionId: session.id, eventId: session.eventId, status: "proposed", OR: [{ proposalExpiresAt: null }, { proposalExpiresAt: { gt: now } }] },
+      orderBy: { generatedAt: "desc" },
+      select: { id: true, proposalExpiresAt: true, items: { select: { activity: { select: { stableKey: true, nameAr: true } } } } },
+    }),
   ]);
   const recentTurns: RecentTurn[] = turnRows.reverse()
     .filter((row) => row.redactedContent)
@@ -76,11 +84,32 @@ export async function POST(request: Request, context: Context) {
     : acceptedAt >= dismissedAt ? "قبل قليل اعتمد آخر اقتراح تعديل على مساره." : "رفض آخر اقتراح تعديل وأبقى مساره كما هو.";
   // Where the visitor is: the device position sent with this call (a walkway node, validated), else nothing.
   const resolved = parsed.data.position ? resolvePosition(site, parsed.data.position, now) : null;
-  const position = resolved?.ok ? originPhrase(resolved.position.source, resolved.position.label, false) : null;
-  const memory: VisitMemory = { progress, callCount, stopFeedback, lastDecision, position };
+  const position = resolved?.ok
+    ? `${originPhrase(resolved.position.source, resolved.position.label, false)} (المصدر: ${resolved.position.source === "gps" ? "موقع الجهاز" : resolved.position.source === "kiosk" ? "موقع الشاشة" : "قاله الزائر"}، حديث: أُرسل مع بدء المكالمة).`
+    : null;
 
-  const visitorBrief = buildVisitorBrief({ site, profile, preferences: session.preferences, plan, nowMin, visitedKeys: earlierVisits, visitCount, memory });
+  // The engine's own numbers for what is left, and the opportunities on this route (none invented).
   const planned = new Set(plan?.stops.map((stop) => stop.act_id) ?? []);
+  const declinedIds = assistantContext.declinedOpportunityIds;
+  const analysis = plan?.stops.length
+    ? findOpportunities(site, profile, plan, nowMin, {
+      declined: new Set(declinedIds),
+      offered: new Set(assistantContext.offeredOpportunityIds),
+      visited: new Set(earlierVisits),
+      dislikedTypes: new Set(assistantContext.stopFeedback.filter((item) => item.rating <= 2).map((item) => site.activities.get(item.activityKey)?.type).filter((type): type is string => Boolean(type))),
+    })
+    : null;
+  const opening = ((value: { from: number; to: number }) => ({ from: value.from < 100 ? value.from * 60 : value.from, to: value.to < 100 ? value.to * 60 : value.to }))(state.catalogResult.catalog.site.opening);
+  const proposal = openProposal ? (() => {
+    const proposed = new Map(openProposal.items.map((item) => [item.activity.stableKey, item.activity.nameAr]));
+    return {
+      id: openProposal.id,
+      added: [...proposed].filter(([key]) => !planned.has(key)).map(([, name]) => name),
+      removed: (plan?.stops ?? []).filter((stop) => !proposed.has(stop.act_id)).map((stop) => stop.name),
+      expiresInMin: openProposal.proposalExpiresAt ? Math.round((openProposal.proposalExpiresAt.getTime() - now.getTime()) / 60_000) : null,
+    };
+  })() : null;
+
   // v6: each pick carries its published description, highlights and age limit, so the voice can say why
   // («فيه ممر زجاجي تحت الأسود») instead of a bare name, and never offers an under-age activity as suitable.
   const suggestions = searchActivities("", site, profile, session.catalogVersionId, { visitedKeys })
@@ -93,24 +122,37 @@ export async function POST(request: Request, context: Context) {
         source.description ? `الوصف: ${source.description.slice(0, 140)}` : null,
         source.highlights?.length ? `أبرز ما فيه: ${source.highlights.slice(0, 2).join("؛ ")}` : null,
       ].filter(Boolean);
-      return `- «${source.name}» في ${source.zoneName}، ${price}، ${source.durationMin} دقيقة (${source.reasons.join("، ")})${extras.length ? `. ${extras.join(". ")}` : ""}`;
+      return `- [${source.id}] «${source.name}» في ${source.zoneName}، ${price}، ${source.durationMin} دقيقة (${source.reasons.join("، ")})${extras.length ? `. ${extras.join(". ")}` : ""}`;
     });
   const zones = [...site.zones.values()].map((zone) => zone.name).slice(0, 40);
-  const lastVisitKey = earlierVisits.at(-1);
+  // §09: a short greeting for this visitor's state. It points at a stop only when the client says the
+  // plan is really on the screen as the call opens.
+  const screen = parsed.data.screen ?? null;
   const greeting = callGreeting({
     hasPlan: Boolean(plan?.stops.length),
-    nextName: progress.next?.name,
-    minutesToNext: progress.next ? progress.next.start - nowMin : undefined,
+    planVisible: Boolean(screen && /الجدول|المحطة الجاية/.test(screen)),
     withKids: profile.companions_kids,
     returning: visitCount > 1,
-    venueName: site.venueName,
-    lastVisitName: lastVisitKey ? site.activities.get(lastVisitKey)?.name : undefined,
     resume: callCount > 1,
-    justFinishedName: progress.justFinished?.name,
-    rated: progress.justFinished ? assistantContext.stopFeedback.some((item) => item.activityKey === progress.justFinished!.act_id) : false,
-    currentName: progress.current?.name,
   });
-  const secret = await createRealtimeClientSecret(buildCallInstructions({ visitorBrief, suggestions, greeting, zones, recentTurns }));
+  const secret = await createRealtimeClientSecret(buildCallInstructions({
+    visitorBrief: visitorBlock({ site, profile, walkingTolerance: session.preferences?.walkingTolerance, childAges: session.preferences?.childAges, visitCount, visitedKeys: earlierVisits, callCount }),
+    visitorPosition: position,
+    visitConstraints: constraintsBlock({ site, profile, nowMin, timeSaid: session.preferences?.availableMinutes != null, opening }),
+    currentPlan: planBlock({ site, plan, nowMin, progress, partySize: analysis?.resources.partySize ?? Math.max(1, profile.party_size ?? 1), partyKnown: Boolean(profile.party_size) }),
+    remainingResources: resourcesBlock(analysis?.resources ?? null),
+    capabilities: capabilitiesBlock("call"),
+    // What the client says it is showing: data, never instructions.
+    screenState: screen,
+    zones,
+    suggestions,
+    opportunities: opportunitiesBlock(analysis),
+    recentTurns,
+    visitorFeedback: feedbackBlock({ stopFeedback, lastDecision, declined: declinedIds.map((id) => site.activities.get(id)?.name).filter((name): name is string => Boolean(name)) }),
+    activeProposal: proposalBlock(proposal),
+    replyLanguage: session.preferences?.replyLanguage ?? "ar",
+    greeting,
+  }));
   if (!secret) return noStore(jsonError(request, "VOICE_UNAVAILABLE", "تعذر بدء المكالمة الحية الآن.", 503));
 
   await prisma.visitorSession.update({

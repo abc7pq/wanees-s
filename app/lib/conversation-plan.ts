@@ -33,9 +33,12 @@ export function conversationPlanIntent(input: {
   changed: readonly string[];
   hasPlan: boolean;
   categoryRequest: boolean;
+  /** V9.1: the visitor asked for something to do («أبي شي ممتع»), not for a schedule: cards, not a plan. */
+  recommendation?: boolean;
 }): "build" | "profile" | null {
   const conversational = ["chat", "unknown", "build", "profile", "search", "status"].includes(input.intent);
   if (!conversational || input.categoryRequest) return null;
+  if (input.recommendation) return null;
   if (!input.hasPlan) return input.understood.wantsPlan ? "build" : null;
   // A search that only carried a mood or a budget hint stays a search; a fact about the party,
   // their likes, ages, time or budget re-plans.

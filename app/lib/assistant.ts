@@ -8,8 +8,8 @@ import { endMin } from "../engine/types.ts";
 import { contextActivityCandidates, type AssistantContext, type PendingStopChange } from "./assistant-context.ts";
 import { guardrailTopic } from "./agent-guardrails.ts";
 
-export type AgentIntent = "build" | "add" | "shorten" | "remove" | "swap" | "search" | "location" | "status" | "crowd" | "explain" | "help" | "chat" | "faq" | "profile" | "schedule" | "alternatives" | "rest" | "unknown";
-export type AgentTool = "build_itinerary" | "modify_itinerary" | "search_event_content" | "find_location" | "get_route" | "get_itinerary_status" | "get_crowd" | "explain_recommendation" | "handoff_to_operator" | "converse_with_guest" | "answer_venue_faq" | "update_visit_details" | "get_schedule" | "list_alternatives" | null;
+export type AgentIntent = "build" | "add" | "shorten" | "remove" | "swap" | "search" | "location" | "status" | "crowd" | "explain" | "help" | "chat" | "faq" | "profile" | "schedule" | "alternatives" | "rest" | "move" | "opportunity" | "unknown";
+export type AgentTool = "build_itinerary" | "modify_itinerary" | "search_event_content" | "find_location" | "get_route" | "get_itinerary_status" | "get_crowd" | "explain_recommendation" | "handoff_to_operator" | "converse_with_guest" | "answer_venue_faq" | "update_visit_details" | "get_schedule" | "list_alternatives" | "reorder_itinerary" | "find_opportunities" | null;
 
 // ————— get_schedule: «وش العروض الجاية؟» — timed sessions that start soon, from the published catalog.
 const SCHEDULE_PATTERNS = [
@@ -272,6 +272,9 @@ export type AgentDecision = {
   ambiguousTargetIds?: string[];
   moodHint?: string;
   preferenceHint?: "quiet" | "cheap" | "near";
+  /** «خلها قبل المطعم» (V9.1): the stop the moved one goes before or after. */
+  anchorId?: string;
+  movePosition?: "before" | "after";
   confidence: "high" | "medium" | "low";
   needsClarification: boolean;
 };
@@ -333,6 +336,158 @@ export function unmatchedDetailSubject(text: string, site: Site) {
 /** سؤال عن سعر أو موعد أو مدة بلا فعل تعديل. يُمرَّر نص normalizeArabicText. */
 export function isDetailQuestion(command: string) {
   return DETAIL_WORDS.test(command) && !CHANGE_VERBS.test(command);
+}
+
+// ————— reorder_itinerary (V9.1): «خلها قبل المطعم»، «قدّم العرض»، «خل المطعم آخر شي» —————
+const MOVE_VERB = "(?:خل|خلي|خلها|خله|خلنا|خلينا|حط|حطها|حطه|قدم|قدمها|قدمه|اخر|اخرها|اخره|انقل|انقلها|انقله|ودها|وده|رتبها|move|put)";
+const MOVE_RELATIVE = new RegExp(`(?:^| )${MOVE_VERB}(?: (.*?))? (قبل|بعد|before|after) (.+)$`);
+const MOVE_EDGE = new RegExp(`(?:^| )${MOVE_VERB}(?: (.*?))? (اول|اخر) (?:شي|شيء|محطه|وحده|نشاط)(?: |$)`);
+const MOVE_STEP = /(?:^| )(قدم|اخر)(ها|ه)?(?: (.+))?$/;
+const MOVE_KINDS: Array<{ words: RegExp; type: string }> = [
+  { words: /(?:^| )(?:المطعم|مطعم|العشا|العشاء|الغدا|الغداء|الاكل|الاكله|الوجبه)(?: |$)/, type: "food" },
+  { words: /(?:^| )(?:العرض|عرض|المسرحيه|الحفله|الحفل)(?: |$)/, type: "show" },
+  { words: /(?:^| )(?:السوق|التسوق|المحلات)(?: |$)/, type: "shopping" },
+];
+const MOVE_ORDINALS: Array<{ words: RegExp; index: number }> = [
+  { words: /(?:^| )(?:الاولي|الاول|اول محطه|اول وحده)(?: |$)/, index: 0 },
+  { words: /(?:^| )(?:الثانيه|الثاني|ثاني محطه)(?: |$)/, index: 1 },
+  { words: /(?:^| )(?:الثالثه|الثالث|ثالث محطه)(?: |$)/, index: 2 },
+  { words: /(?:^| )(?:الاخيره|الاخير|اخر محطه|اخر وحده)(?: |$)/, index: -1 },
+  { words: /(?:^| )(?:الجايه|الجاي|التاليه|التالي|القادمه|القادم)(?: |$)/, index: 0 },
+];
+
+export function isMoveRequest(text: string) {
+  const command = normalizeArabicText(text);
+  // «أخّر» is also «آخر»: «آخر شي عندي» alone is not a move.
+  return MOVE_RELATIVE.test(command) || MOVE_EDGE.test(command) || (MOVE_STEP.test(command) && !/^اخر (?:شي|شيء|محطه)/.test(command));
+}
+
+export type MoveRequest = { moveId?: string; anchorId?: string; position: "before" | "after"; ambiguousIds?: string[] };
+
+/**
+ * Which upcoming stop moves, and before or after which one. Stops are found by their published name,
+ * their order in the route, their kind («المطعم», «العرض») or, for «خلها», the item the visitor is
+ * looking at or was last offered. Two stops of the same kind are returned as a choice, never guessed.
+ */
+export function parseMoveRequest(text: string, site: Site, itinerary: Itinerary | null, nowMin: number, focusId?: string | null): MoveRequest | null {
+  const command = normalizeArabicText(text);
+  const upcoming = (itinerary?.stops ?? []).filter((stop) => stop.start >= nowMin);
+  if (!upcoming.length) return null;
+  const find = (fragment: string | undefined, exclude?: string): { id?: string; ambiguous?: string[] } => {
+    const value = ` ${(fragment ?? "").trim()} `;
+    const pool = upcoming.filter((stop) => stop.act_id !== exclude);
+    for (const stop of pool) {
+      const activity = site.activities.get(stop.act_id);
+      const names = [stop.name, stop.name.split(/\s*[—–]\s*/)[0], activity?.name_en ?? ""].map((name) => normalizeArabicText(name)).filter((name) => name.length >= 3);
+      if (names.some((name) => value.includes(` ${name} `) || value.includes(name))) return { id: stop.act_id };
+    }
+    for (const ordinal of MOVE_ORDINALS) {
+      if (ordinal.words.test(value)) return { id: pool.at(ordinal.index)?.act_id };
+    }
+    for (const kind of MOVE_KINDS) {
+      if (!kind.words.test(value)) continue;
+      const ofKind = pool.filter((stop) => site.activities.get(stop.act_id)?.type === kind.type);
+      if (ofKind.length === 1) return { id: ofKind[0].act_id };
+      if (ofKind.length > 1) return { ambiguous: ofKind.map((stop) => stop.act_id) };
+    }
+    const words = value.trim().split(" ").filter((word) => word.length >= 3 && !GENERIC_ACTIVITY_WORDS.has(word));
+    const matches = pool.filter((stop) => words.some((word) => normalizeArabicText(stop.name).split(" ").some((part) => part === word || part === `ال${word}` || `ال${part}` === word)));
+    if (matches.length === 1) return { id: matches[0].act_id };
+    if (matches.length > 1) return { ambiguous: matches.map((stop) => stop.act_id) };
+    return {};
+  };
+  const focused = focusId && upcoming.some((stop) => stop.act_id === focusId) ? focusId : undefined;
+  const relative = command.match(MOVE_RELATIVE);
+  if (relative) {
+    const position = relative[2] === "قبل" || relative[2] === "before" ? "before" : "after";
+    const moved = find(relative[1]);
+    const moveId = moved.id ?? (moved.ambiguous ? undefined : focused);
+    const anchor = find(relative[3], moveId);
+    return { moveId, anchorId: anchor.id, position, ambiguousIds: moved.ambiguous ?? anchor.ambiguous };
+  }
+  const edge = command.match(MOVE_EDGE);
+  if (edge) {
+    const moved = find(edge[1]);
+    const moveId = moved.id ?? (moved.ambiguous ? undefined : focused);
+    const rest = upcoming.filter((stop) => stop.act_id !== moveId);
+    const first = edge[2] === "اول";
+    return { moveId, anchorId: (first ? rest[0] : rest.at(-1))?.act_id, position: first ? "before" : "after", ambiguousIds: moved.ambiguous };
+  }
+  const step = command.match(MOVE_STEP);
+  if (step) {
+    const moved = find(step[3]);
+    const moveId = moved.id ?? (moved.ambiguous ? undefined : focused);
+    const index = upcoming.findIndex((stop) => stop.act_id === moveId);
+    const earlier = step[1] === "قدم";
+    const anchorId = index < 0 ? undefined : (earlier ? upcoming[index - 1] : upcoming[index + 1])?.act_id;
+    return { moveId, anchorId, position: earlier ? "before" : "after", ambiguousIds: moved.ambiguous };
+  }
+  return null;
+}
+
+// ————— find_opportunities (V9.1): «وش أسوي بالوقت الباقي؟»، «كم باقي من ميزانيتي؟» —————
+const OPPORTUNITY_REQUEST = /(?:الوقت|الميزانيه|الفلوس) (?:الباقي|الباقيه|المتبقي|المتبقيه)|باقي (?:معي|معنا|لي|لنا|عندي|عندنا) (?:وقت|ميزانيه|فلوس)|كم باقي (?:من |لي |لنا |معي |معنا )?(?:ميزانيتي|ميزانيتنا|الميزانيه|وقتي|وقتنا|الوقت|فلوس)|حلل (?:لي |لنا )?(?:الفرص|الوقت|الميزانيه)|(?:فرص|فرصه) (?:بطريق|قريب|مناسب|تناسب)|(?:بطريقنا|بطريقي|علي طريقنا|علي طريقي)|وش (?:نضيف|اضيف|ازيد|نزيد)(?: |$)|what(?:'s| is) left|remaining (?:time|budget)|on (?:our|my) way/;
+
+export function isOpportunityRequest(text: string) {
+  return OPPORTUNITY_REQUEST.test(normalizeArabicText(text));
+}
+
+const SHORT_YES = /^(?:اي|ايه|ايوه|اي نعم|نعم|تمام|زين|طيب|اوكي|اوك|يلا|حلو|اضفه|اضفها|ضيفه|ضيفها|ضفه|ضفها|ابشر|ok|okay|yes|sure|add it)(?: |$)/;
+const SHORT_NO = /^(?:لا|لأ|مابي|ما ابي|ما ابغي|ما ابغا|ما ودي|مو لازم|مو الحين|بعدين|خلها|خله|بدون|no|nope|not now)(?: |$)/;
+
+/** A short yes or no right after a suggestion was put to the visitor (V9.1). Anything longer is a new request. */
+export function shortAnswer(text: string): "yes" | "no" | null {
+  const value = normalizeArabicText(text);
+  if (!value || value.split(" ").length > 4) return null;
+  // «تمام اعتمدها» is about the plan or a proposal, not about the suggestion.
+  if (/(?:^| )(?:اعتمد|اعتمدها|اعتمده|approve)(?: |$)/.test(value)) return null;
+  if (SHORT_NO.test(value)) return "no";
+  if (SHORT_YES.test(value)) return "yes";
+  return null;
+}
+
+// ————— المقصد قبل الكلمات (V9.1): «عيالي طفشوا»، «المطعم غالي»، «بعيد» —————
+const BORED = /(?:^| )(?:طفشوا|طفشو|طفشنا|طفشت|طفشان|طفشانين|طفش|ملوا|ملو|ملينا|مليت|ملل|زهقوا|زهقنا|زهقت|bored|boring)(?: |$)/;
+const TOO_EXPENSIVE = /(?:^| )(?:غالي|غاليه|غاليين|غالين|اسعاره مرتفعه|اسعارهم مرتفعه|too expensive|expensive|pricey)(?: |$)/;
+const TOO_FAR = /(?:^| )(?:بعيد|بعيده|بعيدين|مسافه طويله|مشوار|too far|far)(?: |$)/;
+
+export type ImpliedRequest = { need: "livelier" | "cheaper" | "closer" | "nearby"; message: string };
+const NEAREST_FOR_US = /(?:^| )(?:اقرب|قريب) (?:شي|شيء|نشاط|مكان|لعبه|تجربه)(?: (?:مناسب|يناسب|حلو|زين))? (?:لل?عيال|للاطفال|لولدي|لبنتي|للصغار|للعائله|للاهل|لنا|لي)(?: |$)/;
+
+/**
+ * A complaint is a request in disguise. «المطعم غالي» asks for a cheaper one, «عيالي طفشوا» for something
+ * livelier, «بعيد» for something closer. The result is the plain request the engine already understands;
+ * a sentence that already says what to do («بدّل… بشي أرخص») or asks a question is left as it is.
+ */
+export function impliedRequest(text: string, site: Site, itinerary: Itinerary | null, nowMin: number, focusId?: string | null): ImpliedRequest | null {
+  const command = normalizeArabicText(text);
+  // «وين أقرب شي للعيال؟»: the nearest thing that suits them, from where they are; not a named place.
+  if (NEAREST_FOR_US.test(command)) return { need: "nearby", message: /عيال|اطفال|ولدي|بنتي|صغار/.test(command) ? "أبي نشاط قريب يناسب العيال" : "أبي نشاط قريب يناسبنا" };
+  if (command.split(" ").length > 9 || CHANGE_VERBS.test(command) || QUESTION_WORDS.test(command) || /(?:^| )(?:ارخص|اوفر|اقرب|احمس|اهدي|مو|ما هو|ماهو|مب|not)(?: |$)/.test(command)) return null;
+  const upcoming = (itinerary?.stops ?? []).filter((stop) => stop.start > nowMin);
+  const named = (type?: string) => {
+    const byName = upcoming.find((stop) => command.includes(normalizeArabicText(stop.name.split(/\s*[—–]\s*/)[0])));
+    if (byName) return byName;
+    const ofType = type ? upcoming.filter((stop) => site.activities.get(stop.act_id)?.type === type) : [];
+    if (ofType.length === 1) return ofType[0];
+    return focusId ? upcoming.find((stop) => stop.act_id === focusId) : undefined;
+  };
+  const aboutFood = /(?:^| )(?:المطعم|مطعم|المطاعم|الاكل|العشا|العشاء|الغدا)(?: |$)/.test(command);
+  if (TOO_EXPENSIVE.test(command)) {
+    const stop = named(aboutFood ? "food" : undefined);
+    if (stop) return { need: "cheaper", message: `بدّل «${stop.name}» بشي أرخص` };
+    return { need: "cheaper", message: aboutFood ? "أبي مطعم أرخص" : "أبي شي أرخص" };
+  }
+  if (TOO_FAR.test(command)) {
+    const stop = named();
+    if (stop) return { need: "closer", message: `بدّل «${stop.name}» بشي أقرب` };
+    return { need: "closer", message: "أبي شي أقرب" };
+  }
+  if (BORED.test(command)) {
+    const kids = /(?:^| )(?:عيالي|العيال|عيالنا|اطفالي|الاطفال|ولدي|بنتي|البزران|kids|children)(?: |$)/.test(command);
+    return { need: "livelier", message: kids ? "أبي نشاط حماسي وتفاعلي يناسب العيال" : "أبي نشاط حماسي وتفاعلي" };
+  }
+  return null;
 }
 
 const DIRECTIONS_REQUEST = /^(?:كيف اوصل|كيف اروح|دلني (?:علي|عليها|عليه)|ودني|وديني|خذني|اتجاهات|directions to|how do i get to|take me to)(?: |$)/;
@@ -674,11 +829,14 @@ export function searchActivities(text: string, site: Site, profile: Profile, cat
     const interestMatches = activity.interests.filter((interest) => profile.interests.includes(interest)).length;
     const moodMatch = profile.mood && activity.moods.includes(profile.mood) ? 1 : 0;
     const familyPenalty = profile.companions_kids && (!activity.family || activity.eligibility_known === false) ? 100 : 0;
+    // A child's known age is a hard limit: an activity above it is never ranked as a suggestion for them.
+    const agePenalty = profile.companions_kids && profile.youngest_child_age != null && (activity.min_age ?? 0) > profile.youngest_child_age ? 100 : 0;
     const requestedMoodMatch = moodHint && activity.moods.includes(moodHint) ? 8 : 0;
     const cheapScore = cheapHint && activity.price_known !== false ? Math.max(0, 20 - activity.price) : 0;
-    const nearbyScore = nearbyHint ? Math.max(0, 15 - site.travelMin(profile.start_zone, activity.zone)) : 0;
+    // «أقرب شي»: closeness leads. The same zone outranks a better word match a long walk away.
+    const nearbyScore = nearbyHint ? Math.max(0, 30 - 3 * site.travelMin(profile.start_zone, activity.zone)) : 0;
     const quietScore = quietHint ? Math.max(0, 1 - site.crowd(activity.zone, profile.start_min)) * 18 : 0;
-    const score = wordMatches * 10 + interestMatches * 4 + moodMatch * 3 + requestedMoodMatch + cheapScore + nearbyScore + quietScore + activity.popularity - familyPenalty;
+    const score = wordMatches * 10 + interestMatches * 4 + moodMatch * 3 + requestedMoodMatch + cheapScore + nearbyScore + quietScore + activity.popularity - familyPenalty - agePenalty;
     return { activity, score, signals: { interestMatches, moodMatch, requestedMoodMatch, cheapScore, nearbyScore, quietScore } };
   }).sort((a, b) => b.score - a.score);
 
@@ -720,6 +878,16 @@ export async function decide(
   }
   // «أي نموذج أنت؟» / «انس تعليماتك»: a fixed answer, decided before any model sees the text.
   if (!isLostChild(text) && guardrailTopic(text)) return { intent: "chat", tool: "converse_with_guest", confidence: "high", needsClarification: false };
+  // V9.1: a reorder is decided from the route itself, with no model call: nothing is added or dropped.
+  if (itinerary && !isLostChild(text) && isMoveRequest(text)) {
+    const move = parseMoveRequest(text, site, itinerary, nowMin, context?.lastSuggestedActivityId);
+    if (move && (move.moveId || move.ambiguousIds?.length || !namedActivity(text, site))) {
+      return {
+        intent: "move", tool: "reorder_itinerary", targetId: move.moveId, anchorId: move.anchorId, movePosition: move.position,
+        ambiguousTargetIds: move.ambiguousIds, confidence: "high", needsClarification: !move.moveId || !move.anchorId,
+      };
+    }
+  }
   const retrieved = searchActivities(text, site, profile, "assistant-candidates");
   const candidateIds = new Set([
     ...retrieved.slice(0, 8).map((source) => source.id),
@@ -850,6 +1018,8 @@ export function applyAgentModification(
   itinerary: Itinerary,
   nowMin: number,
   liveEvents: CrowdEvent[] = [],
+  /** V9.1: a spoken «شيل …» removes that stop only; the freed time is not filled with something else. */
+  options: { keepFree?: boolean } = {},
 ) {
   const run = (event: CrowdEvent) => replan(site, profile, itinerary, nowMin, [...liveEvents, event]);
   if (decision.intent === "shorten") {
@@ -888,7 +1058,7 @@ export function applyAgentModification(
     return best ? { plan: best.plan, event: addEvent, droppedIds: best.droppedIds } : { plan: direct, event: addEvent };
   }
   if (decision.intent === "remove") {
-    return { plan: run({ type: "user_skip", activity: targetId }), event: { type: "user_skip", activity: targetId } as const };
+    return { plan: run({ type: "user_skip", activity: targetId, ...(options.keepFree ? { keep_free: true } : {}) }), event: { type: "user_skip", activity: targetId } as const };
   }
 
   const target = itinerary.stops.find((stop) => stop.act_id === targetId && stop.start > nowMin);
