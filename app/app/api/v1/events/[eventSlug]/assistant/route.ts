@@ -1087,8 +1087,16 @@ export async function POST(request: Request, context: Context) {
         : decision.intent === "remove" ? `شلت «${targetName}» من مسارك ورتبت الباقي.`
         : decision.intent === "swap" ? `بدلت «${targetName}» بـ«${placed?.name ?? ""}» في مسارك.`
         : `رتبت «${targetName}» ${decision.movePosition === "after" ? "بعد" : "قبل"} «${decision.anchorId ? site.activities.get(decision.anchorId)?.name ?? "" : ""}» وحدّثت المواعيد.`;
-      // Removing a stop frees time: worth one look for something that fits it.
-      if (decision.intent === "remove") opportunityAnalysis = analyseOpportunities(updatedPlan);
+      // Removing a stop is a «no» to it for the rest of the visit: it is never suggested back, and its
+      // like is not offered on free time alone. The freed time is worth one look for something that fits.
+      if (decision.intent === "remove") {
+        if (decision.targetId) {
+          declinedOpportunities.add(decision.targetId);
+          contextToPersist = mergeAssistantContext(contextToPersist, { declinedOpportunityIds: [...declinedOpportunities] });
+          contextChanged = true;
+        }
+        opportunityAnalysis = analyseOpportunities(updatedPlan);
+      }
     }
   }
   if (updatedPlan && latest && decision.intent === "build" && !applyDirectly) {

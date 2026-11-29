@@ -13,6 +13,10 @@ import { clock12 } from "./clock-format.ts";
 export const DEPARTURE_BUFFER_MIN = 10;
 /** Slack left around an inserted opportunity, so the plan does not fill every minute. */
 const SLACK_MIN = 5;
+/** A free stretch this long is worth one quiet offer; shorter ones are left as breathing room. */
+const FREE_STRETCH_MIN = 30;
+/** How far off the route (minutes on foot) something may be to count as «close» for such an offer. */
+const FREE_STRETCH_WALK_MAX = 8;
 
 export type RemainingResources = {
   /** The minute the numbers were computed for (the event clock, or the visit start before it begins). */
@@ -98,7 +102,7 @@ export function remainingResources(site: Site, profile: Profile, plan: Itinerary
   };
 }
 
-export type OpportunityKind = "meal" | "trending" | "interest" | "show" | "fill_wait";
+export type OpportunityKind = "meal" | "trending" | "interest" | "show" | "fill_wait" | "free_time";
 
 export type Opportunity = {
   /** The activity that would be added to the route (a stable catalog id). */
@@ -129,7 +133,8 @@ export type Opportunity = {
 export type OpportunityAnalysis = { resources: RemainingResources; best: Opportunity | null; others: Opportunity[] };
 
 export type OpportunityOptions = {
-  /** Activities the visitor said no to in this visit: never offered again. */
+  /** Activities the visitor said no to in this visit (a refused suggestion, or a stop they took out of
+   *  the route themselves): never offered again, and their like is not offered on free time alone. */
   declined?: ReadonlySet<string>;
   /** Already offered once in this visit: not pushed again unless the visitor asks. */
   offered?: ReadonlySet<string>;
@@ -137,7 +142,8 @@ export type OpportunityOptions = {
   visited?: ReadonlySet<string>;
   /** Activity types of stops the visitor rated 1 or 2 in this visit. */
   dislikedTypes?: ReadonlySet<string>;
-  /** The visitor asked for ideas («وش أسوي بالوقت الباقي؟»): offered-before items may come back. */
+  /** The visitor asked for ideas («وش أسوي بالوقت الباقي؟»): offered-before items may come back, and
+   *  the question itself is the reason, so anything that truly fits the free time may be the answer. */
   asked?: boolean;
 };
 
@@ -160,6 +166,11 @@ function trendingOffering(act: Activity) {
  * fits a free stretch (with slack, and without touching the walk out), the group's remaining budget,
  * the children's ages, and carries a reason from the data: a meal the route lacks, something the
  * organizer marked as trending, a named interest, a show about to start nearby, or a wait worth filling.
+ * Free time alone is the weakest reason and is used with restraint: half an hour or more with nothing in
+ * it, something close to the route that costs at most half of what is left, not the kind of thing the
+ * visitor has turned down, and only while nothing has been offered yet in this visit (so at most once).
+ * When the visitor asks what to do with the time left, the question is the reason and the best thing
+ * that fits is the answer.
  */
 export function findOpportunities(site: Site, profile: Profile, plan: Itinerary | null, nowMin: number, options: OpportunityOptions = {}): OpportunityAnalysis {
   const resources = remainingResources(site, profile, plan, nowMin);
@@ -174,6 +185,13 @@ export function findOpportunities(site: Site, profile: Profile, plan: Itinerary 
   const visitMinutes = profile.duration_min;
   const party = resources.partySize;
   const found: Opportunity[] = [];
+  const typeCount = new Map<string, number>();
+  for (const stop of stops) {
+    const type = site.activities.get(stop.act_id)?.type;
+    if (type) typeCount.set(type, (typeCount.get(type) ?? 0) + 1);
+  }
+  const nothingOfferedYet = !options.offered?.size;
+  const turnedDownTypes = new Set([...(options.declined ?? [])].map((id) => site.activities.get(id)?.type));
 
   for (const act of site.activities.values()) {
     if (inPlan.has(act.id) || options.declined?.has(act.id)) continue;
@@ -229,6 +247,16 @@ export function findOpportunities(site: Site, profile: Profile, plan: Itinerary 
       kind ??= "fill_wait";
       score += 15;
       reasons.push(`عندكم ${minutesCount(placed.idleBefore)} فاضية قبل «${placed.gap.beforeStop.name}»`);
+    }
+    if (!kind) {
+      const modest = groupCost === 0 || resources.budgetLeftSar == null || groupCost <= resources.budgetLeftSar / 2;
+      const quietOffer = nothingOfferedYet && placed.idleBefore >= FREE_STRETCH_MIN && placed.extraWalk <= FREE_STRETCH_WALK_MAX && modest && !turnedDownTypes.has(act.type);
+      if (options.asked || quietOffer) {
+        kind = "free_time";
+        // More of what the route already has plenty of is the last thing to add.
+        score += 8 - 5 * (typeCount.get(act.type) ?? 0);
+        reasons.push("يدخل في وقتكم الفاضي");
+      }
     }
     // No reason from the data, no suggestion: keeping the time or the money may be the better visit.
     if (!kind) continue;

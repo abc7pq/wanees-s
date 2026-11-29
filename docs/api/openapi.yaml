@@ -3165,9 +3165,13 @@ components:
           description: >-
             At most one suggestion on the visitor's route, with reasons taken from the catalog and the
             route (a meal the route lacks, an organizer-set trending offering, a named interest, a show
-            about to start, a wait worth filling). An activity source with an `opportunity` object
-            (`kind`, `offering`, `groupCostSar`, `extraWalkMin`, `startsAt`, `beforeStopName`,
-            `trending`). It is never applied without the visitor's yes.
+            about to start, a wait worth filling, or, at most once per visit, half an hour or more of
+            free time with something close and modest that fits it). When the visitor asks what to do
+            with the time left, the best thing that fits is returned. An activity source with an
+            `opportunity` object (`kind`: meal | trending | interest | show | fill_wait | free_time,
+            `offering`, `groupCostSar`, `extraWalkMin`, `startsAt`, `beforeStopName`, `trending`). It is
+            never applied without the visitor's yes, and a stop the visitor removed or a suggestion
+            they refused is not offered again in that visit.
 
     ConversationTurn:
       type: object

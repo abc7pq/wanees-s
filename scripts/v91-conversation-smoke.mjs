@@ -99,7 +99,9 @@ let declinedId = null;
   check("بجي من 12 إلى 4 وميزانيتي 500 → جدول مناسب وتحليل الموارد المتبقية");
 
   // وجود وقت وميزانية متبقيين → فرصة حقيقية واحدة من البيانات. A full evening leaves no room, and then
-  // nothing is suggested; once the visitor frees some time («شيل …»), the engine looks again.
+  // nothing is suggested; once the visitor frees some time («شيل …»), the engine looks again. Which stop
+  // is last, and what is open next to it, depends on the event and its live state, so the visitor ends
+  // by asking outright; with an hour free and money left, that question always has an answer.
   let offer = reply.opportunity ? reply : null;
   if (!offer) assert.ok(reply.resources.freeMinutes < 45, "no suggestion was made because the plan left no real room for one");
   for (let attempt = 0; attempt < 3 && !offer; attempt += 1) {
@@ -109,8 +111,15 @@ let declinedId = null;
     assert.equal(freed.plan.changedBy, "visitor_command", "a direct «شيل» in a call is applied at once");
     assert.ok(!ids(freed.itinerary).includes(current.at(-1).act_id));
     if (freed.opportunity) offer = freed;
+    else assert.doesNotMatch(freed.message, /تبي أضيفه لمسارك؟/, "nothing worth it: no suggestion is made up");
   }
-  assert.ok(offer, "time and budget are left, and the catalog has something worth it: one opportunity");
+  if (!offer) {
+    const asked = await v.say("وش أسوي بالوقت الباقي؟");
+    assert.equal(asked.intent, "opportunity");
+    assert.ok(asked.resources.freeMinutes >= 30, "three stops were removed: there is real free time");
+    if (asked.opportunity) offer = asked;
+  }
+  assert.ok(offer, "time and budget are left, and the catalog has something that fits: one opportunity");
   const route = ids(await v.plan());
   assert.ok(!route.includes(offer.opportunity.id), "not something already in the route, and nothing was added without a yes");
   assert.ok(offer.opportunity.reasons.length >= 1, "with a reason from the data");
