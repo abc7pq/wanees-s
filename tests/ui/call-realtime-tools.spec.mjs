@@ -264,3 +264,48 @@ test("a suggestion comes with the plan, is shown as a card, and a refusal is rem
   expect(ideas.facts["فرصة_مقترحة_تحتاج_موافقة_الزائر"]?.["المعرف"]).not.toBe(offer["المعرف"]);
   expect((await storedPlan(page)).stops.map((stop) => stop.act_id)).not.toContain(offer["المعرف"]);
 });
+
+// Smart Live Comparison: hesitating between two things shows them side by side, weighed for this visitor,
+// with the recommended one marked; either can be picked by touch or by voice, and the route follows.
+test("two options are compared side by side, the recommended one is marked, and a pick updates the route", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { call } = await openCall(page);
+  await tool(page, "ask_wanees_engine", { request: "معي زوجتي وولدي عمره 5، عندنا أربع ساعات وميزانيتنا 600 ريال، رتب لنا" });
+  const before = (await storedPlan(page)).stops.map((stop) => stop.act_id);
+  // No «قارن»: the visitor is torn between two things, one of them above the child's age.
+  const compared = await tool(page, "ask_wanees_engine", { request: "تحدي الرماية ولا مزرعة الحيوانات الأليفة؟" });
+  expect(compared.intent).toBe("compare");
+  expect(compared.facts["مقارنة"]).toHaveLength(2);
+  expect(compared.facts["ترشيح_ونيس"]["المعرف"]).toBe("sample-petting-farm");
+  expect(compared.facts["ترشيح_ونيس"]["السبب"]).toContain("تحدي الرماية");
+  expect(compared["الشاشة"]).toContain("بطاقتان جنب بعض للمقارنة");
+  expect(compared["الشاشة"]).toMatch(/\[sample-petting-farm\][^\n]*ترشيح ونيس/);
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "compare");
+  const options = call.getByRole("radiogroup", { name: "اختر واحدًا من الخيارين" }).getByRole("radio");
+  await expect(options).toHaveCount(2);
+  // The recommended card carries the badge and is the selected one; the reason is on the screen.
+  const recommended = call.getByRole("radio", { name: /مزرعة الحيوانات الأليفة، ترشيح ونيس/ });
+  await expect(recommended).toHaveAttribute("aria-checked", "true");
+  await expect(call.locator(".vc-reco")).toHaveCount(1);
+  await expect(call.locator(".vc-reco-why")).toContainText("تحدي الرماية");
+  // A comparison changes nothing by itself.
+  expect((await storedPlan(page)).stops.map((stop) => stop.act_id)).toEqual(before);
+
+  // Touch: the visitor may pick either; here the recommended one. The route is updated.
+  if (!before.includes("sample-petting-farm")) {
+    await call.getByRole("button", { name: /اختر مزرعة الحيوانات الأليفة/ }).click();
+    await expect.poll(async () => (await storedPlan(page)).stops.map((stop) => stop.act_id), { timeout: 20_000 }).toContain("sample-petting-farm");
+  }
+  // Voice: another comparison, then «خلنا على الثاني» goes to the engine with what was compared.
+  const second = await tool(page, "ask_wanees_engine", { request: "محتار بين قهوة السوق وحلويات البلد" });
+  expect(second.intent).toBe("compare");
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "compare");
+  const ids = second.facts["مقارنة"].map((side) => side["المعرف"]);
+  const planned = (await storedPlan(page)).stops.map((stop) => stop.act_id);
+  const picked = await tool(page, "ask_wanees_engine", { request: "خلنا على الثاني" });
+  expect(["add", "swap"]).toContain(picked.intent);
+  if (!planned.includes(ids[1])) await expect.poll(async () => (await storedPlan(page)).stops.map((stop) => stop.act_id), { timeout: 20_000 }).toContain(ids[1]);
+  // Speaking over the comparison still interrupts at once (the screen is not what stops the voice).
+  await page.evaluate(() => { window.__rt.emit({ type: "response.created" }); window.__rt.emit({ type: "output_audio_buffer.started" }); window.__rt.emit({ type: "input_audio_buffer.speech_started" }); });
+  await page.waitForFunction(() => window.__rt.sent.some((event) => event.type === "response.cancel"));
+});

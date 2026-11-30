@@ -373,6 +373,10 @@ jobs:
       # per-address rate limit of the suites above; it waits out a refused start by itself.
       - name: Run the V9.2 scenario generation tests
         run: npm run test:v92 -- http://127.0.0.1:3100 http://127.0.0.1:3103
+      # Smart Live Comparison: two options understood from the sentence or the context, weighed for the
+      # visitor, one recommendation, and a pick that updates the route (docs/SMART_LIVE_COMPARISON.md).
+      - name: Run the Smart Live Comparison tests
+        run: npm run test:compare -- http://127.0.0.1:3100
       - name: Show the server logs when a step failed
         if: failure()
         run: |

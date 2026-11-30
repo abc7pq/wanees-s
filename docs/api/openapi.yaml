@@ -3032,7 +3032,7 @@ components:
           description: Only present for `channel = call`.
         intent:
           type: string
-          enum: [build, search, location, status, crowd, explain, help, shorten, remove, swap, add, move, opportunity, chat, faq, profile, schedule, alternatives, rest, unknown]
+          enum: [build, search, location, status, crowd, explain, help, shorten, remove, swap, add, move, opportunity, compare, chat, faq, profile, schedule, alternatives, rest, unknown]
         tool:
           type: string
           nullable: true
@@ -3166,6 +3166,18 @@ components:
             `largestGapMinutes`, `budgetLeftSar` (null with no budget), `plannedCostSar` for the group,
             `partyKnown` (false while the head count was not said: costs are then per person, a
             conditional estimate), `costIsEstimate`, `walkMinutes`, `waitMinutes`.
+        comparison:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: >-
+            Smart Live Comparison (intent `compare`): the two options the visitor is weighing, understood
+            from the sentence, the screen (`focus.itemId`) or what was just shown, without needing the
+            word «قارن». `sides` (two; each with `id`, `kind` activity|zone, `name`, `facts` for its
+            card, `fits`, `blockers`, `limits`, `inPlan`, `offering`, `priceSar`, `groupCostSar`,
+            `durationMin`, `walkMin`), `recommendedId` (null when neither suits the visitor's
+            constraints), `reason` and `criteria`. A comparison changes nothing; picking one adds it
+            to the route, or swaps it for the other one when that one is already a stop.
         opportunity:
           type: object
           nullable: true

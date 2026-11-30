@@ -27,12 +27,12 @@ import {
   redactConversationText,
   sourceForActivity,
   toEngineItinerary,
-  comparisonPair,
   impliedRequest,
   isOpportunityRequest,
   shortAnswer,
   type StoredItinerary,
 } from "@/lib/assistant";
+import { compareOptions, comparisonFacts, findComparison, pickFromComparison, type Comparison } from "@/lib/compare";
 import { findOpportunities, opportunityFacts, opportunityLine, remainingResources, resourcesLine, type OpportunityAnalysis } from "@/lib/opportunities";
 import { parseSaidWindow, resolveSaidWindow, windowNote } from "@/lib/visit-window";
 import { composeReply } from "@/lib/llm";
@@ -433,8 +433,28 @@ export async function POST(request: Request, context: Context) {
   }
 
   // «قارن بين X و Y»: two named activities side by side, from the catalog only. It is a search (nothing changes).
-  const comparePair = ["search", "unknown", "chat", "explain"].includes(decision.intent) && !typedProposalDecision ? comparisonPair(visitorMessage, site) : null;
-  if (comparePair) decision = { ...decision, intent: "search", tool: "search_event_content", needsClarification: false };
+  // Smart Live Comparison: «قارن» is one way to ask; hesitating between two things («X ولا Y؟»، «محتار
+  // بينهم») is another. The two are found in the sentence, on the screen, or in what was just shown.
+  const compareContext = contextToPersist ?? storedContext;
+  // «الأولى» / «خلنا على X» right after a comparison: the visitor picked one of the two. It joins the route,
+  // or takes the place of the other one when that one is already a stop.
+  const comparedBefore = compareContext?.lastCompareIds ?? [];
+  const pickedId = !typedProposalDecision && ["search", "unknown", "chat", "explain", "add"].includes(decision.intent) && comparedBefore.length === 2
+    ? pickFromComparison(visitorMessage, site, comparedBefore) : null;
+  if (pickedId && site.activities.has(pickedId)) {
+    const otherId = comparedBefore.find((id) => id !== pickedId)!;
+    const otherAhead = currentPlan?.stops.some((stop) => stop.act_id === otherId && stop.start >= nowMin) && !currentPlan.stops.some((stop) => stop.act_id === pickedId);
+    decision = otherAhead
+      ? { ...decision, intent: "swap", tool: "modify_itinerary", targetId: otherId, replacementId: pickedId, needsClarification: false, confidence: "high" }
+      : { ...decision, intent: "add", tool: "modify_itinerary", targetId: pickedId, needsClarification: false, confidence: "high" };
+  }
+  // A name inside the question can look like a new detail about the visit («…ولا مزرعة الحيوانات؟»): being
+  // torn between two named things is still a comparison, never a rebuild.
+  const comparePair = !pickedId && ["search", "unknown", "chat", "explain", "location", "alternatives", "profile", "build", "add", "status", "schedule"].includes(decision.intent) && !typedProposalDecision
+    ? findComparison(visitorMessage, site, { recentIds: [...(compareContext?.lastCompareIds ?? []), ...(compareContext?.lastSearchIds ?? [])], focusId: focusItem })
+    : null;
+  if (comparePair) decision = { ...decision, intent: "compare", tool: "compare_options", needsClarification: false };
+  let comparison: Comparison | null = null;
   let answer = "أقدر أبحث لك عن نشاط، أو أشرح مسارك، أو أعدّله حسب وقتك ومزاجك.";
   let sources: Array<Record<string, unknown>> = [];
   let warnings: Array<Record<string, unknown>> = [];
@@ -492,7 +512,7 @@ export async function POST(request: Request, context: Context) {
         ? "That proposal is no longer available, so nothing was changed. Tell me what you'd like and I'll prepare a new one."
         : "ما عاد هذا الاقتراح متاحًا، وما تغيّر شيء في مسارك. قل لي وش تبي وأجهز لك اقتراحًا جديدًا.";
     assistantResultType = "ANSWER";
-  } else if (category) {
+  } else if (category && decision.intent !== "compare" && !pickedId) {
     // Audit 1.5/3.2: the category is a hard filter; the nearest members by real walking minutes from
     // where the visitor is (said in this message, else the best known origin). Never another category.
     const origin = visitorOrigin();
@@ -598,35 +618,25 @@ export async function POST(request: Request, context: Context) {
         + wantedNote
         + (askMore ? ` ${askMore}` : "");
     assistantResultType = "TOOL_RESULT";
-  } else if (comparePair) {
-    const pair = comparePair.map((id) => site.activities.get(id)!);
-    const youngest = planningProfile.youngest_child_age ?? null;
-    sources = pair.map((activity) => ({
-      ...sourceForActivity(activity, session.catalogVersionId),
-      zoneName: site.zones.get(activity.zone)?.name ?? activity.zone,
-      reasons: [youngest != null && activity.min_age != null && activity.min_age > youngest ? `من عمر ${activity.min_age}` : activity.family ? "تناسب العائلة" : "من اللي سألت عنهم"],
-    }));
-    const line = (activity: (typeof pair)[number]) => {
-      const priced = activity.price_known !== false;
-      const parts = english
-        ? [priced ? (activity.price === 0 ? "free" : `about ${activity.price} riyals per person`) : "price not listed", `${activity.duration_min} minutes`, ...(activity.min_age ? [`ages ${activity.min_age}+`] : [])]
-        : [priced ? (activity.price === 0 ? "مجانية" : `حوالي ${activity.price} ريال للشخص`) : "السعر غير مذكور في الكتالوج", minutesText(activity.duration_min), ...(activity.min_age ? [`من عمر ${activity.min_age}`] : [])];
-      const zone = site.zones.get(activity.zone)?.name ?? activity.zone;
-      return english ? `«${activity.name_en ?? activity.name}» in ${zone}: ${parts.join(", ")}.` : `«${activity.name}» في ${zone}: ${parts.join("، ")}.`;
-    };
-    const [first, second] = pair;
-    const bothPriced = first.price_known !== false && second.price_known !== false;
-    const cheaper = bothPriced && first.price !== second.price ? (first.price < second.price ? first : second) : null;
-    const shorter = first.duration_min !== second.duration_min ? (first.duration_min < second.duration_min ? first : second) : null;
-    const tooYoung = youngest != null ? pair.filter((activity) => activity.min_age != null && activity.min_age > youngest) : [];
-    const verdict = english
-      ? [cheaper ? `«${cheaper.name_en ?? cheaper.name}» is cheaper` : null, shorter ? `«${shorter.name_en ?? shorter.name}» is shorter` : null].filter(Boolean).join(", ")
-      : [cheaper ? `الأرخص «${cheaper.name}»` : null, shorter ? `والأقصر «${shorter.name}»` : null].filter(Boolean).join(" ").replace(/^و/, "");
-    const ageNote = tooYoung.length === 1
-      ? (english ? ` «${tooYoung[0].name_en ?? tooYoung[0].name}» is above your youngest child's age.` : ` «${tooYoung[0].name}» فوق عمر أصغر طفل معكم.`)
-      : "";
-    answer = `${line(first)} ${line(second)}${verdict ? ` ${verdict}.` : ""}${ageNote}`;
+  } else if (decision.intent === "compare" && comparePair) {
+    // Weighed for this visitor: where they are, what is left of their budget and time, who is with them,
+    // and what they refused or already tried. The recommendation and its reason come with the two cards.
+    const origin = visitorOrigin();
+    const left = currentPlan ? remainingResources(site, planningProfile, currentPlan, nowMin).budgetLeftSar : planningProfile.budget ?? null;
+    comparison = compareOptions(site, planningProfile, currentPlan, comparePair, {
+      fromZone: origin?.zone ?? planningProfile.start_zone, nowMin, budgetLeftSar: left, declined: declinedOpportunities, visited: triedBefore,
+    });
+    sources = comparison.sides.map((side) => side.kind === "zone"
+      ? { kind: "zone" as const, id: side.id, name: side.name, zoneName: side.name, sourceRef: `catalog:${session.catalogVersionId}/zone:${side.id}` }
+      : { ...sourceForActivity(site.activities.get(side.id)!, session.catalogVersionId), zoneName: side.zoneName, reasons: side.fits.length ? side.fits.slice(0, 2) : [...side.blockers, ...side.limits].slice(0, 1) });
+    answer = comparison.line;
     assistantResultType = "TOOL_RESULT";
+    contextToPersist = mergeAssistantContext(contextToPersist, {
+      lastCompareIds: comparison.sides.map((side) => side.id),
+      lastSearchIds: comparison.sides.map((side) => side.id),
+      ...(comparison.recommendedId && site.activities.has(comparison.recommendedId) ? { lastSuggestedActivityId: comparison.recommendedId } : {}),
+    });
+    contextChanged = true;
   } else if (decision.intent === "search") {
     // The profile with what this message said (who is with them, their likes): the suggestions fit them.
     // «قريب» is measured from where the visitor is (their position, else their stop or the gate).
@@ -1177,6 +1187,7 @@ export async function POST(request: Request, context: Context) {
     ...(appliedDirectChange ? { تعديل_نُفّذ_بأمر_الزائر: true } : {}),
     ...(implied ? { مقصد_الزائر: implied.need === "cheaper" ? "يبي خيار أوفر" : implied.need === "closer" ? "يبي خيار أقرب" : "يبي نشاط أكثر تفاعلًا" } : {}),
     ...(resolvedWindow && updatedPlan ? { نافذة_الزيارة: { من: clock12(planningProfile.start_min), إلى: clock12(planningProfile.start_min + planningProfile.duration_min), ...(resolvedWindow.fit !== "inside" ? { ملاحظة: windowNote(resolvedWindow, { from: openingMinute, to: closingMinute }) } : {}) } } : {}),
+    ...(comparison ? comparisonFacts(comparison) : {}),
     ...(opportunityAnalysis ? opportunityFacts(opportunityAnalysis) : resources ? { الموارد_المتبقية: opportunityFacts({ resources, best: null, others: [] }).الموارد_المتبقية } : {}),
     ...(directionsBrief ? { اتجاهات_المشي: { من: directionsBrief.originName, إلى: directionsBrief.targetName, دقائق_المشي: directionsBrief.totalWalkMin, مرورًا_بـ: directionsBrief.via, تجنبنا_زحمة: directionsBrief.avoided, زحمة_على_الطريق: directionsBrief.crowdedOnRoute } } : {}),
     ...(decision.intent === "help" ? { تحويل_للمشغل: "تم فتح بلاغ لفريق العمليات" } : {}),
@@ -1404,6 +1415,13 @@ export async function POST(request: Request, context: Context) {
         changedBy: updatedPlan && !proposalPayload ? (appliedDirectChange ? "visitor_command" : "engine") : null,
       },
       resources,
+      // Smart Live Comparison: the two sides with the facts their cards show, and the one WANEES recommends.
+      comparison: comparison ? {
+        recommendedId: comparison.recommendedId,
+        reason: comparison.reason,
+        criteria: comparison.criteria,
+        sides: comparison.sides.map((side) => ({ id: side.id, kind: side.kind, name: side.name, facts: side.facts, fits: side.fits, blockers: side.blockers, limits: side.limits, inPlan: side.inPlan, offering: side.offering ?? null, priceSar: side.priceSar, groupCostSar: side.groupCostSar, durationMin: side.durationMin, walkMin: side.walkMin })),
+      } : null,
       opportunity: offeredNow ? {
         ...sourceForActivity(site.activities.get(offeredNow.id)!, session.catalogVersionId),
         zoneName: offeredNow.zoneName,

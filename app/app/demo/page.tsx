@@ -9,6 +9,7 @@ type Stop = { act_id: string; zone: string; start: number; end: number; walk_min
 type Itinerary = { stops: Stop[]; unfulfilled: string[]; explanations: string[]; total_cost: number };
 type State = { sessionId: string; itineraryId?: string; itinerary: Itinerary | null; now: number; nowText: string; demoMode: boolean };
 type Msg = { role: "agent"; text: string };
+type CallComparison = { recommendedId: string | null; reason: string; sides: Array<{ id: string; name: string; facts: CallCard["facts"]; inPlan: boolean; offering?: { name: string } | null }> };
 type AssistantSource = { id: string; name: string; zone?: string; zoneName?: string; durationMin?: number; priceSar?: number; eligibilityKnown?: boolean; sourceRef: string; kind?: "activity" | "location" | "zone"; x?: number; y?: number; type?: string; description?: string; reasons?: string[]; /** V9.1: set on a suggestion WANEES made (the product inside the stop, when the catalog has one). */ opportunity?: { offering?: { name: string; priceSar?: number } | null } };
 type ChatDirections = { targetId: string; targetName: string; totalWalkMin: number; avoided: string[]; crowdedOnRoute: string[] };
 type ChatMsg = { role: "agent" | "user" | "typing"; text: string; options?: AssistantSource[]; ui?: A2uiMessage[] | null; handoff?: boolean; directions?: ChatDirections | null; plan?: Stop[] | null };
@@ -400,6 +401,8 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
   const planAwaitingRef = useRef(false);
   // The suggestion WANEES made, shown under the plan with its add button.
   const [callOpportunity, setCallOpportunity] = useState<AssistantSource | null>(null);
+  // Smart Live Comparison: the two sides the engine weighed, and the one WANEES recommends (with its reason).
+  const [callComparison, setCallComparison] = useState<CallComparison | null>(null);
   // «رجعني»: the views the call screen went through, newest last.
   const callStageHistoryRef = useRef<CallStage[]>([]);
   const callStageSeenRef = useRef<CallStage>({ kind: "base" });
@@ -1307,7 +1310,11 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
   };
 
   // Each engine reply during a call decides what the call screen shows next (redesign §4).
-  const noteCallReply = (data: { intent?: string; itinerary?: Itinerary | null; proposal?: { id?: string } | null; directions?: ChatDirections | null; sources?: AssistantSource[]; opportunity?: AssistantSource | null; plan?: { status?: string; changedBy?: string | null } | null }) => {
+  const noteCallReply = (data: { intent?: string; itinerary?: Itinerary | null; proposal?: { id?: string } | null; directions?: ChatDirections | null; sources?: AssistantSource[]; opportunity?: AssistantSource | null; plan?: { status?: string; changedBy?: string | null } | null; comparison?: CallComparison | null }) => {
+    // Two things weighed side by side, the recommended one marked; any other reply ends the comparison.
+    const compared = data.intent === "compare" && data.comparison?.sides?.length === 2 && Array.isArray(data.sources) && data.sources.length === 2 ? data.comparison : null;
+    setCallComparison(compared);
+    if (compared) { setCallOpportunity(null); setCallStage({ kind: "cards", items: data.sources!.slice(0, 2) }); return; }
     if (data.proposal?.id) { setCallOpportunity(null); setCallStage({ kind: "proposal" }); return; }
     // A plan the engine just built is shown as a schedule to look at; the confirmation comes after the
     // visitor says yes and the saved plan has been read back from the server (confirmPlanInCall).
@@ -2708,9 +2715,17 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
     if (callWorking && callNeeds.length > 0) return { kind: "planning", needs: callNeeds };
     if (callStage.kind === "saved") return { kind: "saved" };
     if (callStage.kind === "cards" && callStage.items.length) {
-      const cards = callStage.items.map(callCard);
-      const focus = Math.max(0, spokenFocus(cards.map((card) => card.name)));
-      return cards.length === 2 ? { kind: "compare", cards: [cards[0], cards[1]], focus } : { kind: "cards", cards, focus };
+      const plain = callStage.items.map(callCard);
+      // In a comparison each card carries the facts the engine weighed (cost, time, walk, fit), and the
+      // recommended one is marked and selected first; the visitor can still pick either.
+      const compared = callComparison && plain.length === 2 && plain.every((card) => callComparison.sides.some((side) => side.id === card.id)) ? callComparison : null;
+      const cards = compared ? plain.map((card) => {
+        const side = compared.sides.find((item) => item.id === card.id)!;
+        return { ...card, facts: side.facts, recommended: compared.recommendedId === card.id, ...(side.offering ? { description: `فيه ${side.offering.name}` } : {}) };
+      }) : plain;
+      const said = spokenFocus(cards.map((card) => card.name));
+      const focus = said >= 0 ? said : Math.max(0, cards.findIndex((card) => card.recommended));
+      return cards.length === 2 ? { kind: "compare", cards: [cards[0], cards[1]], focus, ...(compared ? { reason: compared.recommendedId ? compared.reason : null, choose: true } : {}) } : { kind: "cards", cards, focus };
     }
     if (callStage.kind === "nav") {
       return {
@@ -2744,7 +2759,7 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
     const plan = { state: planState, stops: it?.stops.length ?? 0, nextId: upcoming?.act_id ?? null, nextName: upcoming?.name ?? null };
     const tabNames: Record<string, string> = { assistant: "المحادثة", itinerary: "مساري", map: "الخريطة", me: "حسابي" };
     const minimizedOn = voiceOpen && callMinimized ? tabNames[selectedTab] ?? selectedTab : null;
-    const factsNote = (card: CallCard) => [...card.facts.map((fact) => fact.text), card.inPlan ? "في مساره" : null].filter(Boolean).join("، ");
+    const factsNote = (card: CallCard) => [...card.facts.map((fact) => fact.text), card.inPlan ? "في مساره" : null, card.recommended ? "ترشيح ونيس، مميّز على الشاشة" : null].filter(Boolean).join("، ");
     const proposal = replanProposal ? {
       id: replanProposal.id,
       added: (replanProposal.diff.added ?? []).map((item) => item.name),
@@ -3146,7 +3161,8 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
             onCard={(card) => {
               if (card.canAdd) {
                 // The engine adds it (or proposes the change); in a live call WANEES then says what happened.
-                void sendChat(`أضف ${card.name} لمساري`, true).then((reply) => { if (reply?.text) realtimeCallRef.current?.notify(reply.text); });
+                // Picked out of a comparison, it is a choice between the two: it can take the other one's place.
+                void sendChat(callComparison?.sides.some((side) => side.id === card.id) ? `خلنا على ${card.name}` : `أضف ${card.name} لمساري`, true).then((reply) => { if (reply?.text) realtimeCallRef.current?.notify(reply.text); });
               } else if (!isPitch) void startCallNav(card.id, card.name);
             }}
             onStop={isPitch ? null : (stop) => void startCallNav(stop.actId, stop.name)}

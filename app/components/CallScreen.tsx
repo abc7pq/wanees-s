@@ -14,13 +14,13 @@ import type { VoiceCallState } from "@/lib/voice-call";
 // and the control bar never move between states.
 
 export type CallNeed = { icon: "family" | "friends" | "couple" | "show" | "game" | "food" | "explore" | "water" | "shopping" | "calm" | "horror" | "ride"; label: string };
-export type CallCard = { id: string; name: string; kind?: string | null; image?: string | null; description?: string; facts: Array<{ icon: "price" | "age" | "time" | "place"; text: string }>; inPlan?: boolean; canAdd?: boolean };
+export type CallCard = { id: string; name: string; kind?: string | null; image?: string | null; description?: string; facts: Array<{ icon: "price" | "age" | "time" | "place"; text: string }>; inPlan?: boolean; canAdd?: boolean; /** Smart Live Comparison: the option WANEES recommends. */ recommended?: boolean };
 export type CallStop = { id: string; actId: string; name: string; kind?: string | null; image?: string | null; time: string; state: "past" | "current" | "next" | "later"; change?: "added" | "moved" | "removed" | null };
 export type CallStageView =
   | { kind: "base" }
   | { kind: "planning"; needs: CallNeed[] }
   | { kind: "cards"; cards: CallCard[]; focus: number }
-  | { kind: "compare"; cards: [CallCard, CallCard]; focus: number }
+  | { kind: "compare"; cards: [CallCard, CallCard]; focus: number; /** Why WANEES recommends the marked one; null when it recommends neither. */ reason?: string | null; choose?: boolean }
   | { kind: "plan"; stops: CallStop[]; focus: number; confirmed: boolean; busy: boolean; /** V9.1: one suggestion WANEES made for this plan, with its reason. */ opportunity?: CallCard | null }
   /** V9.1 «ورني الخريطة»: the app's own venue map inside the call. */
   | { kind: "map"; focusName: string | null }
@@ -317,13 +317,17 @@ export function CallScreen({ state, mode, working, muted, speakerMuted, said, he
           <div className="vc-panel">
             <div className="vc-compare" ref={cardsRef} role="radiogroup" aria-label="اختر واحدًا من الخيارين">
               {stage.cards.map((card, index) => (
-                <button key={card.id} type="button" role="radio" aria-checked={index === picked} className={`vc-option${index === picked ? " is-focus" : ""}`} onClick={() => setPicked(index)}>
+                <button key={card.id} type="button" role="radio" aria-checked={index === picked} className={`vc-option${index === picked ? " is-focus" : ""}${card.recommended ? " is-reco" : ""}`} onClick={() => setPicked(index)}
+                  aria-label={card.recommended ? `${card.name}، ترشيح ونيس` : card.name}>
+                  {card.recommended && <span className="vc-reco"><CallIcon name="check" size={13} /> ترشيح ونيس</span>}
                   <ActivityArt kind={card.kind} image={card.image} label={card.name} />
                   <b>{card.name}</b>
+                  {card.description && stage.choose && <small className="vc-option-note">{card.description}</small>}
                   <Facts facts={card.facts} />
                 </button>
               ))}
             </div>
+            {stage.reason && <p className="vc-reco-why" role="note">{stage.reason}</p>}
             {(() => {
               const card = stage.cards[picked] ?? stage.cards[0];
               return <button type="button" className="vc-primary" onClick={() => onCard(card)}><CallIcon name="check" size={20} /> {card.inPlan ? `${card.name} في مسارك` : card.canAdd ? `اختر ${card.name}` : `دلّني على ${card.name}`}</button>;

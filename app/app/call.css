@@ -146,6 +146,13 @@ dialog.visitor-dialog.bottom-sheet.call-dialog {
 .vc-option + .vc-option { animation-delay: 0.12s; }
 .vc-option.is-focus { border-color: var(--vc-violet); box-shadow: 0 10px 24px rgba(122, 63, 230, 0.26); }
 .vc-option .activity-art { aspect-ratio: 1; border-radius: 16px; }
+/* Smart Live Comparison: the option WANEES recommends carries a badge; the reason sits under the pair. */
+.vc-option { position: relative; }
+.vc-option.is-reco { border-color: var(--vc-gold, #e2b340); }
+.vc-option.is-reco.is-focus { border-color: var(--vc-violet); box-shadow: 0 0 0 3px var(--vc-gold, #e2b340), 0 10px 24px rgba(122, 63, 230, 0.26); }
+.vc-reco { position: absolute; inset-block-start: -11px; inset-inline-start: 50%; transform: translateX(50%); z-index: 1; display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; background: var(--vc-gold, #e2b340); color: #2b1d00; font-size: 12px; font-weight: 700; white-space: nowrap; box-shadow: 0 4px 10px rgba(0, 0, 0, 0.18); }
+.vc-option-note { text-align: center; font-size: 12.5px; opacity: 0.8; }
+.vc-reco-why { margin: 2px 4px 0; padding: 8px 12px; border-radius: 14px; background: rgba(255, 255, 255, 0.82); color: var(--vc-ink); font-size: 13.5px; font-weight: 600; line-height: 1.6; text-align: center; }
 .vc-option b { font-size: 16px; font-weight: 700; text-align: center; line-height: 1.45; }
 .vc-option .vc-facts { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 5px; }
 .vc-option .vc-facts > span { flex-direction: row; gap: 6px; font-size: 12.5px; }

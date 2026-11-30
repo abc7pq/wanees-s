@@ -8,8 +8,8 @@ import { endMin } from "../engine/types.ts";
 import { contextActivityCandidates, type AssistantContext, type PendingStopChange } from "./assistant-context.ts";
 import { guardrailTopic } from "./agent-guardrails.ts";
 
-export type AgentIntent = "build" | "add" | "shorten" | "remove" | "swap" | "search" | "location" | "status" | "crowd" | "explain" | "help" | "chat" | "faq" | "profile" | "schedule" | "alternatives" | "rest" | "move" | "opportunity" | "unknown";
-export type AgentTool = "build_itinerary" | "modify_itinerary" | "search_event_content" | "find_location" | "get_route" | "get_itinerary_status" | "get_crowd" | "explain_recommendation" | "handoff_to_operator" | "converse_with_guest" | "answer_venue_faq" | "update_visit_details" | "get_schedule" | "list_alternatives" | "reorder_itinerary" | "find_opportunities" | null;
+export type AgentIntent = "build" | "add" | "shorten" | "remove" | "swap" | "search" | "location" | "status" | "crowd" | "explain" | "help" | "chat" | "faq" | "profile" | "schedule" | "alternatives" | "rest" | "move" | "opportunity" | "compare" | "unknown";
+export type AgentTool = "build_itinerary" | "modify_itinerary" | "search_event_content" | "find_location" | "get_route" | "get_itinerary_status" | "get_crowd" | "explain_recommendation" | "handoff_to_operator" | "converse_with_guest" | "answer_venue_faq" | "update_visit_details" | "get_schedule" | "list_alternatives" | "reorder_itinerary" | "find_opportunities" | "compare_options" | null;
 
 // ————— get_schedule: «وش العروض الجاية؟» — timed sessions that start soon, from the published catalog.
 const SCHEDULE_PATTERNS = [

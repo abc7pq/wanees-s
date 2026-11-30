@@ -30,6 +30,8 @@ export type AssistantContext = {
   offeredOpportunityIds: string[];
   /** The suggestion waiting for an answer, so «لا شكرًا» right after it is understood as a refusal. */
   lastOpportunityId?: string;
+  /** The two things compared last, in the order shown, so «الأولى» or «خلنا على X» is understood as a pick. */
+  lastCompareIds?: string[];
   updatedAt: string;
 };
 
@@ -85,13 +87,14 @@ export function readAssistantContext(value: unknown, expiresAt: Date | null | un
     declinedOpportunityIds: stringArray(raw.declinedOpportunityIds, MAX_OPPORTUNITY_IDS),
     offeredOpportunityIds: stringArray(raw.offeredOpportunityIds, MAX_OPPORTUNITY_IDS),
     lastOpportunityId: typeof raw.lastOpportunityId === "string" && raw.lastOpportunityId.length <= 120 ? raw.lastOpportunityId : undefined,
+    lastCompareIds: stringArray(raw.lastCompareIds).slice(0, 2),
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : expiresAt.toISOString(),
   };
 }
 
 export function mergeAssistantContext(
   current: AssistantContext | null,
-  patch: Partial<Pick<AssistantContext, "lastSearchIds" | "lastLocationIds" | "lastSuggestedActivityId" | "stopFeedback" | "callCount" | "declinedOpportunityIds" | "offeredOpportunityIds">>
+  patch: Partial<Pick<AssistantContext, "lastSearchIds" | "lastLocationIds" | "lastSuggestedActivityId" | "stopFeedback" | "callCount" | "declinedOpportunityIds" | "offeredOpportunityIds" | "lastCompareIds">>
     & { pendingStopChange?: PendingStopChange | null; spokenPosition?: AssistantContext["spokenPosition"] | null; lastOpportunityId?: string | null },
   now = new Date(),
 ) {
@@ -107,6 +110,7 @@ export function mergeAssistantContext(
     declinedOpportunityIds: patch.declinedOpportunityIds ? [...new Set(patch.declinedOpportunityIds)].slice(-MAX_OPPORTUNITY_IDS) : current?.declinedOpportunityIds ?? [],
     offeredOpportunityIds: patch.offeredOpportunityIds ? [...new Set(patch.offeredOpportunityIds)].slice(-MAX_OPPORTUNITY_IDS) : current?.offeredOpportunityIds ?? [],
     lastOpportunityId: patch.lastOpportunityId === undefined ? current?.lastOpportunityId : patch.lastOpportunityId ?? undefined,
+    lastCompareIds: patch.lastCompareIds ? patch.lastCompareIds.slice(0, 2) : current?.lastCompareIds,
     updatedAt: now.toISOString(),
   };
   return next;
