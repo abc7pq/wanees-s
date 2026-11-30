@@ -104,10 +104,12 @@ export function createRealtimeController(options: RealtimeControllerOptions) {
   let interrupted = false;
   let audioStartedAt: number | null = null;
   let lastContext = "";
+  const SPEAK_PREFIX = "\u0001say:";
   const flushNudge = () => {
     if (!started || responding || toolsRunning > 0 || userSpeaking || ended || endRequested || !pendingNudges.length) return;
     responding = true;
-    nudgeEvents(pendingNudges.shift()!).forEach((event) => options.send(event));
+    const next = pendingNudges.shift()!;
+    (next.startsWith(SPEAK_PREFIX) ? speakEvents(next.slice(SPEAK_PREFIX.length)) : nudgeEvents(next)).forEach((event) => options.send(event));
   };
 
   const finish = () => {
@@ -338,6 +340,8 @@ export function createRealtimeController(options: RealtimeControllerOptions) {
     start() { started = true; responding = true; options.send({ type: "response.create" }); },
     /** يقول تنبيهًا استباقيًا عند أول سكتة (بعد الرد الجاري). */
     notify(text: string) { pendingNudges.push(text); flushNudge(); },
+    /** Says one exact line at the first quiet moment (after the reply under way). */
+    say(line: string) { if (line.trim()) { pendingNudges.push(SPEAK_PREFIX + line.trim()); flushNudge(); } },
     /**
      * V9.1: the visitor changed what the screen shows (tapped a card, opened the map, approved by button).
      * The new state joins the conversation as system context without asking for a spoken reply.
@@ -360,6 +364,8 @@ export type RealtimeCallHandle = {
   setMuted: (muted: boolean) => void;
   /** تنبيه استباقي من المحرك: يُقال للزائر بصوت ونيس أثناء المكالمة. */
   notify: (text: string) => void;
+  /** يقول جملة محددة كما هي عند أول سكتة. */
+  say: (line: string) => void;
   /** يكتم صوت ونيس في السماعة (المكالمة تبقى شغالة). */
   setSpeakerMuted: (muted: boolean) => void;
   /** مقياس الصوت الفعلي: ميكروفون الزائر وصوت ونيس، لموجات شاشة المكالمة. لا تسجيل. */
@@ -430,6 +436,11 @@ export function correctionEvents() {
 }
 
 /** حدث نظام يطلب من الصوت أن ينقل تنبيهًا حتميًا كما هو، ثم يسمع الزائر. */
+/** V9.4.1: the voice says exactly this line and nothing about how it reached it (no «a card appeared»). */
+export function speakEvents(line: string) {
+  return [{ type: "response.create", response: { instructions: `قل للزائر هذا النص فقط بصوتك الطبيعي ثم اسكت واسمع، ولا تضف عليه ولا تصف الشاشة: «${line.slice(0, 300)}»`, tool_choice: "none" } }];
+}
+
 export function nudgeEvents(text: string) {
   return [
     { type: "conversation.item.create", item: { type: "message", role: "system", content: [{ type: "input_text", text: `<system_nudge>${text.slice(0, 400)}</system_nudge>` }] } },
@@ -553,6 +564,7 @@ export async function startRealtimeCall(options: StartOptions): Promise<Realtime
     stop: () => close("ended"),
     setMuted: (muted) => mic?.getAudioTracks().forEach((track) => { track.enabled = !muted; }),
     notify: (text) => { if (!closed) controller?.notify(text); },
+    say: (line) => { if (!closed) controller?.say(line); },
     setSpeakerMuted: (muted) => { speakerMuted = muted; applyMute(); },
     context: (text) => { if (!closed) controller?.context(text); },
     markUi: (ms) => timer.ui(ms),

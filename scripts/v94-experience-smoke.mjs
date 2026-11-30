@@ -137,8 +137,8 @@ let builtForWindow = null;
   const offer = built.opportunity;
   assert.ok(offer?.id, "this plan leaves real room for one suggestion");
   // The suggestion has its own line, for its own scene; the draft's line does not mention it.
-  assert.ok(built.offerSay && built.offerSay.length <= 80, `one short line: ${built.offerSay}`);
-  assert.match(built.offerSay, /أضيفه؟|وش رايكم/);
+  assert.ok(built.offerSay && built.offerSay.length <= 110, `one line: ${built.offerSay}`);
+  assert.match(built.offerSay, /^ترا يمدي نضيف لكم .*(?:الوقت يسمح|الميزانية باقي منها).* أضيفه؟$/, "the suggestion itself, with why it is possible");
   assert.ok(!built.say.includes(offer.name) && !built.say.includes(offer.opportunity?.offering?.name ?? "\u0000"));
   assert.ok(!ids(built.itinerary).includes(offer.id), "offered, never added by itself");
   const draft = shape(await v.plan());

@@ -128,8 +128,10 @@ const nav = (text, context = {}) => parseNavigation(text, site, { plan: null, no
   const analysis = findOpportunities(site, profile, plan, { nowMin: profile.start_min, fromZone: profile.start_zone, budgetLeftSar: 300, declined: [], visited: [], asked: true });
   const line = opportunitySay(analysis);
   if (analysis.best) {
-    assert.ok(line.length <= 80, `one short line: ${line}`);
-    assert.match(line, /أضيفه؟|وش رايكم/, "it ends by asking, never by adding");
+    assert.ok(line.length <= 110, `one line: ${line}`);
+    assert.match(line, /^ترا يمدي نضيف لكم /, "the suggestion itself, never an announcement about the screen");
+    assert.match(line, /الوقت يسمح|الميزانية باقي منها/, "with why it is possible now");
+    assert.match(line, /أضيفه؟$/, "it ends by asking, never by adding");
     assert.doesNotMatch(line, /ونيس/, "first person: WANEES does not talk about WANEES");
     assert.ok(line.includes(analysis.best.offering?.name ?? analysis.best.name), "it names the thing itself");
   }
@@ -149,20 +151,34 @@ const nav = (text, context = {}) => parseNavigation(text, site, { plan: null, no
   assert.equal(she.includes("{{"), false);
 }
 
-// ————— 8: مشهد الاقتراح شاشة مستقلة يعرفها النموذج، والجدول وراءها مسودة —————
+// ————— الاقتراح بطاقة صغيرة مع الجدول نفسه (الجدول يبقى ظاهرًا)، والنموذج يعرف معرّفها —————
 {
   const planState = { state: "awaiting_approval", stops: 4, nextId: "a", nextName: "أ" };
-  const offer = { view: "offer", plan: planState, opportunity: { id: "sample-sweets", name: "حلويات البلد", note: "عليه ترند: آيسكريم الزعفران؛ 25 ريال" } };
-  const text = describeScreen(offer);
-  assert.match(text, /المعروض الآن: بطاقة اقتراح واحدة مستقلة/);
-  assert.match(text, /الجدول مخفي مؤقتًا/);
-  assert.match(text, /\[sample-sweets\] «حلويات البلد»/, "the card's stable id is there to accept or refuse it");
-  assert.match(text, /بانتظار اعتماد الزائر/, "the draft behind it is still not approved");
-  assert.equal(screenInTransit(offer), false);
-  assert.equal(resolveScreenItem(offer, "هذي")?.id, "sample-sweets", "«أضفها» / «هذي» on the offer scene means the card");
-  // The draft's own scene carries its summary, so nothing has to be read out.
-  const draft = describeScreen({ view: "plan", plan: planState, items: [{ id: "a", name: "أ", note: "12:00 م" }], summary: "4 محطات، 12:00 م – 3:20 م، 180 ريال، باقي 320 ريال" });
-  assert.match(draft, /ملخص الجدول الظاهر: 4 محطات، 12:00 م – 3:20 م، 180 ريال، باقي 320 ريال\./);
+  const screen = { view: "plan", plan: planState, items: [{ id: "a", name: "أ", note: "12:00 م" }], summary: "4 محطات، 12:00 م – 3:20 م، 180 ريال، باقي 320 ريال", opportunity: { id: "sample-sweets", name: "حلويات البلد", note: "عليه ترند: آيسكريم الزعفران" } };
+  const text = describeScreen(screen);
+  assert.match(text, /المعروض الآن: الجدول/);
+  assert.match(text, /1\. \[a\] «أ»/, "the plan is still on the screen");
+  assert.match(text, /فرصة مقترحة ظاهرة ببطاقتها وزر الإضافة: \[sample-sweets\] «حلويات البلد»/);
+  assert.match(text, /ملخص الجدول الظاهر: 4 محطات/);
+  assert.match(text, /بانتظار اعتماد الزائر/);
+  assert.equal(screenInTransit(screen), false);
+  assert.equal(resolveScreenItem(screen, "sample-sweets")?.id, "sample-sweets");
+}
+// ————— لا استئذان: الرغبة طلب، ولا وصف للشاشة بالصوت —————
+{
+  const call = personaInstructions("call", true);
+  const top = call.indexOf("# أهم القواعد");
+  assert.ok(top > 0 && top < 1200, "the priority rules come first, right after the identity");
+  for (const line of ["«زوجتي ودها مسرحية» = ابحث عن المسرحيات واعرضها الآن.", "لا تقل «إذا تبي أبحث لك»", "ولا تصف ما يحدث على الشاشة", "ترا يمدي نضيف لكم"]) assert.ok(call.includes(line), line);
+  assert.ok(!call.includes("ببطاقة مستقلة") && !call.includes("يختفي مؤقتًا"), "the separate-scene wording is gone");
+  assert.ok(call.length < 26500, `the call prompt is shorter than V9.4's 30k: ${call.length}`);
+  const { REALTIME_TOOLS } = await import("./realtime-session.ts");
+  assert.match(REALTIME_TOOLS[0].description, /بدون استئذان لأي رغبة/);
+  const { speakEvents } = await import("./realtime-call.ts");
+  const said = speakEvents("ترا يمدي نضيف لكم عصير قصب، الوقت يسمح. أضيفه؟");
+  assert.equal(said.length, 1, "no description of the screen is sent with it");
+  assert.match(said[0].response.instructions, /«ترا يمدي نضيف لكم عصير قصب، الوقت يسمح\. أضيفه؟»/);
+  assert.equal(said[0].response.tool_choice, "none");
 }
 
 // ————— 5: «شيل أول محطة» حذف للمحطة الأولى، وليست «حطها» (كلمة «محطة» كانت تُقرأ إضافة بدون نموذج التصنيف) —————

@@ -265,15 +265,15 @@ dialog.visitor-dialog.bottom-sheet.call-dialog {
 /* the stop the visitor just accepted stands out in the same draft */
 .vc-stops li.is-added > button { background: #f6f0ff; box-shadow: 0 0 0 3px rgba(122, 63, 230, 0.18), 0 8px 22px rgba(122, 63, 230, 0.2); animation: vc-rise 0.45s ease both; }
 
-/* V9.4 — one suggestion by itself (the draft is put aside until the visitor answers): what, how much, how long, where, why */
-.vc-offer-panel { justify-content: center; }
-.vc-offer { position: relative; display: grid; gap: 8px; justify-items: center; align-content: start; margin-top: 14px; padding: 12px 14px 16px; border: 2px solid var(--vc-gold, #e2b340); border-radius: 24px; background: #fff; color: var(--vc-ink); text-align: center; box-shadow: 0 12px 28px rgba(74, 40, 160, 0.2); animation: vc-rise 0.4s ease both; }
-.vc-offer .activity-art { width: min(100%, 300px); aspect-ratio: 16 / 9; border-radius: 18px; }
-.vc-offer > b { font-size: 19px; font-weight: 800; line-height: 1.4; }
-.vc-offer-highlight { padding: 3px 12px; border-radius: 999px; background: #fff4d6; color: #5c4300; font-size: 13px; font-weight: 700; }
-.vc-offer .vc-facts { gap: 6px 18px; }
-.vc-offer .vc-reco-why { margin: 2px 0 0; background: #f6f0ff; }
-@media (max-height: 700px) { .vc-offer .activity-art { aspect-ratio: 21 / 9; } }
-
-/* the fallback voice: one tap stops WANEES and listens */
-.vc-interrupt { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 4px 14px; background: #fff; color: var(--vc-violet-deep); border-color: rgba(122, 63, 230, 0.4); }
+/* one suggestion as a small card with the plan it belongs to: its reason, «أضفه» and «لا شكرًا» */
+.vc-opportunity { display: grid; grid-template-columns: 50px minmax(0, 1fr) auto; align-items: center; gap: 10px; flex: none; padding: 8px 10px; border-radius: 18px; background: #fff; border: 1.5px solid var(--vc-gold, #e2b340); box-shadow: 0 6px 18px rgba(74, 40, 160, 0.14); animation: vc-rise 0.4s ease both; }
+.vc-opportunity .activity-art { width: 50px; aspect-ratio: 1; border-radius: 14px; }
+.vc-opportunity-text { display: grid; gap: 1px; min-width: 0; }
+.vc-opportunity-text > small:first-child { color: #8a6500; font-size: 11.5px; font-weight: 700; }
+.vc-opportunity-text b { font-size: 14.5px; color: var(--vc-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vc-opportunity-why { color: var(--vc-ink-2); font-size: 12px; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vc-opportunity .vc-facts { justify-content: flex-start; gap: 4px 10px; margin-top: 2px; }
+.vc-opportunity .vc-facts > span { flex-direction: row; gap: 4px; font-size: 11.5px; }
+.vc-opportunity-actions { display: grid; gap: 6px; }
+.vc-opportunity .vc-chip { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 34px; padding: 4px 12px; white-space: nowrap; color: var(--vc-violet-deep); }
+.vc-opportunity .vc-chip.is-primary { background: var(--vc-violet); border-color: var(--vc-violet); color: #fff; }

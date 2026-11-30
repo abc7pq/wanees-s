@@ -22,9 +22,7 @@ export type CallStageView =
   | { kind: "cards"; cards: CallCard[]; focus: number }
   | { kind: "compare"; cards: [CallCard, CallCard]; focus: number; /** Why WANEES recommends the marked one; null when it recommends neither. */ reason?: string | null; choose?: boolean }
   /** V9.4: the plan is a draft until the visitor approves it; the summary is the draft at a glance. */
-  | { kind: "plan"; stops: CallStop[]; focus: number; confirmed: boolean; busy: boolean; summary?: { stops: number; hours: string; cost: string; left: string | null } | null }
-  /** V9.4: one suggestion by itself, the draft plan put aside until the visitor says yes or no. */
-  | { kind: "offer"; card: CallCard; highlight: string | null; why: string | null; busy: boolean }
+  | { kind: "plan"; stops: CallStop[]; focus: number; confirmed: boolean; busy: boolean; summary?: { stops: number; hours: string; cost: string; left: string | null } | null; /** One suggestion, as a small card with the plan. */ opportunity?: CallCard | null }
   /** V9.1 «ورني الخريطة»: the app's own venue map inside the call. V9.4: `tour` = the whole plan drawn in order. */
   | { kind: "map"; focusName: string | null; tour?: boolean }
   | { kind: "saved" }
@@ -265,7 +263,7 @@ export function CallScreen({ state, mode, working, muted, speakerMuted, said, he
           </div>
         )}
 
-        {(stage.kind === "plan" || stage.kind === "edit" || stage.kind === "compare" || stage.kind === "offer") && bubble && <p className="vc-bubble" aria-hidden="true"><span>{bubble}</span></p>}
+        {(stage.kind === "plan" || stage.kind === "edit" || stage.kind === "compare") && bubble && <p className="vc-bubble" aria-hidden="true"><span>{bubble}</span></p>}
 
         {stage.kind === "plan" && (
           <div className="vc-panel">
@@ -281,24 +279,24 @@ export function CallScreen({ state, mode, working, muted, speakerMuted, said, he
               </div>
             )}
             <StopList stops={stage.stops} focus={stage.focus} onStop={onStop ?? undefined} />
+            {stage.opportunity && (
+              <div className="vc-opportunity" role="group" aria-label={`اقتراح من ونيس: ${stage.opportunity.name}`}>
+                <ActivityArt kind={stage.opportunity.kind} image={stage.opportunity.image} label={stage.opportunity.name} />
+                <span className="vc-opportunity-text">
+                  <small>اقتراح لجدولكم</small>
+                  <b>{stage.opportunity.name}</b>
+                  {stage.opportunity.description && <small className="vc-opportunity-why">{stage.opportunity.description}</small>}
+                  <Facts facts={stage.opportunity.facts} />
+                </span>
+                <span className="vc-opportunity-actions">
+                  <button type="button" className="vc-chip is-primary" onClick={() => onCard(stage.opportunity!)}><CallIcon name="plus" size={15} /> أضفه</button>
+                  {onDismissOpportunity && <button type="button" className="vc-chip" onClick={() => onDismissOpportunity(stage.opportunity!)}>لا شكرًا</button>}
+                </span>
+              </div>
+            )}
             {stage.confirmed
               ? <button type="button" className="vc-primary ghost" onClick={onOpenPlan}><CallIcon name="plan" size={20} /> عرض جدولي</button>
               : <button type="button" className="vc-primary" disabled={stage.busy} onClick={onConfirmPlan}><CallIcon name="plan" size={20} /> أضيف الخطة إلى جدولي</button>}
-          </div>
-        )}
-
-        {stage.kind === "offer" && (
-          <div className="vc-panel vc-offer-panel">
-            <div className="vc-offer" role="group" aria-label={`اقتراح من ونيس: ${stage.card.name}`}>
-              <span className="vc-reco"><CallIcon name="plus" size={13} /> اقتراح لجدولكم</span>
-              <ActivityArt kind={stage.card.kind} image={stage.card.image} label={stage.card.name} />
-              <b>{stage.card.name}</b>
-              {stage.highlight && <small className="vc-offer-highlight">{stage.highlight}</small>}
-              <Facts facts={stage.card.facts} />
-              {stage.why && <p className="vc-reco-why" role="note">{stage.why}</p>}
-            </div>
-            <button type="button" className="vc-primary" disabled={stage.busy} onClick={() => onCard(stage.card)}><CallIcon name="plus" size={20} /> أضفه</button>
-            {onDismissOpportunity && <button type="button" className="vc-link" disabled={stage.busy} onClick={() => onDismissOpportunity(stage.card)}>لا شكرًا</button>}
           </div>
         )}
 

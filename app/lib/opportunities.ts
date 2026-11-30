@@ -335,13 +335,12 @@ export function opportunityLine(analysis: OpportunityAnalysis) {
 export function opportunitySay(analysis: OpportunityAnalysis) {
   const best = analysis.best;
   if (!best) return "";
-  const lead = analysis.resources.freeMinutes > 0 ? "باقي معكم وقت، " : "";
-  const near = best.extraWalkMin <= 4 ? " بطريقكم" : "";
-  if (best.offering) return `${lead}فيه ${best.offering.name} ${best.trending ? "عليه ترند" : "مميز"}${near}، أضيفه؟`;
-  if (best.kind === "meal") return `${lead}وش رايكم بوقفة أكل في «${best.name}»؟`;
-  if (best.kind === "show") return `${lead}فيه «${best.name}» يبدأ قريب${near}، أضيفه؟`;
-  if (best.kind === "interest") return `${lead}«${best.name}» على ذوقكم${near}، أضيفه؟`;
-  return `${lead}جربوا «${best.name}»${near}! أضيفه؟`;
+  // The suggestion itself with why it is possible now: the time allows it, and the budget has room.
+  const time = analysis.resources.freeMinutes > 0;
+  const money = analysis.resources.budgetLeftSar != null && analysis.resources.budgetLeftSar > 0;
+  const why = time && money ? "، الوقت يسمح والميزانية باقي منها" : time ? "، الوقت يسمح" : money ? "، الميزانية باقي منها" : "";
+  const thing = best.offering ? `${best.offering.name}${best.trending ? " اللي عليه ترند" : ""}` : `«${best.name}»`;
+  return `ترا يمدي نضيف لكم ${thing}${why}. أضيفه؟`;
 }
 
 /** The compact facts the voice or the composer may say; nothing outside them. */

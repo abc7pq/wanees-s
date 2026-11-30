@@ -14,9 +14,7 @@ type AssistantSource = { id: string; name: string; zone?: string; zoneName?: str
 type ChatDirections = { targetId: string; targetName: string; totalWalkMin: number; avoided: string[]; crowdedOnRoute: string[] };
 type ChatMsg = { role: "agent" | "user" | "typing"; text: string; options?: AssistantSource[]; ui?: A2uiMessage[] | null; handoff?: boolean; directions?: ChatDirections | null; plan?: Stop[] | null };
 // What the call screen shows right now. It follows the engine's reply for the turn (redesign §4).
-type CallStage = { kind: "base" } | { kind: "cards"; items: AssistantSource[] } | { kind: "plan"; confirmed: boolean } | { kind: "saved" } | { kind: "nav"; targetId: string; targetName: string } | { kind: "map"; focusId: string | null; tour?: boolean } | { kind: "proposal" }
-  /** V9.4: one suggestion alone on the screen, the draft plan put aside until the visitor answers. */
-  | { kind: "offer" };
+type CallStage = { kind: "base" } | { kind: "cards"; items: AssistantSource[] } | { kind: "plan"; confirmed: boolean } | { kind: "saved" } | { kind: "nav"; targetId: string; targetName: string } | { kind: "map"; focusId: string | null; tour?: boolean } | { kind: "proposal" };
 type Alert = { stop_act: string; stop_name: string; zone: string; level: number; text: string; suggestion: { id: string; name: string } };
 type PlanDiff = { removed?: { name: string }[]; added?: { name: string; start?: number }[]; moved?: { name: string; from?: { start: number }; to?: { start: number } }[] };
 type ReplanProposal = { id: string; kind?: "assistant" | "live"; candidate: Itinerary; baseItineraryId?: string; baseLiveRevision?: string; proposalExpiresAt?: string | null; diff: PlanDiff; reason?: string; announcedAt?: string; incentive?: IncentiveDisplay | null };
@@ -1329,7 +1327,7 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
     }
     // A suggestion WANEES just made is the question on the table: «إيه» or «لا» answers it (the engine adds
     // it or remembers the refusal). «اعتمد» is about the plan itself.
-    if (callOpportunity && callStage.kind === "offer") return null;
+    if (callOpportunity && callStage.kind === "plan" && !/(?:^| )(?:اعتمد|اعتمدها|اعتمده)(?: |$)/.test(value)) return null;
     if (callStage.kind === "plan" && !callStage.confirmed && yes) {
       const result = await confirmPlanInCall();
       return { text: result.saved ? "تم، حفظته لك." : "ما قدرت أتأكد من حفظ الخطة الحين، جرّب مرة ثانية." };
@@ -1363,30 +1361,28 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
     }
   };
 
-  // V9.4 scene 2: the suggestion alone on the screen, the draft plan put aside, never thrown away.
+  // The suggestion joins the draft as a small card (the plan stays where it is), and the voice says the
+  // suggestion itself with its reason, as one exact line. Nothing about the screen is told to the voice.
   const presentCallOffer = (offer: { card: AssistantSource; say: string }, spoken = true) => {
     setCallOfferQueued(null);
     setCallOpportunity(offer.card);
-    callStageRef.current = { kind: "offer" };
-    setCallStage({ kind: "offer" });
-    if (spoken && offer.say) realtimeCallRef.current?.notify(`[حدث من التطبيق] ظهرت للزائر الآن بطاقة اقتراح مستقلة «${offer.card.name}» [${offer.card.id}] والجدول مخفي مؤقتًا. قل له فقط: «${offer.say}» ثم انتظر رده. قبوله = ask_wanees_engine بطلب «أضفها» و item_id، ورفضه = decline_suggestion.`);
-  };
-  presentCallOfferRef.current = presentCallOffer;
-  // Scenes 3 and 4: back to the plan the suggestion was made for — the very same one after a refusal.
-  const leaveCallOffer = () => {
-    setCallOfferQueued(null);
-    setCallOpportunity(null);
-    if (callStageRef.current.kind === "offer") {
-      const stage: CallStage = itineraryRef.current?.stops.length ? { kind: "plan", confirmed: !planAwaitingRef.current } : { kind: "base" };
+    if (itineraryRef.current?.stops.length && callStageRef.current.kind !== "plan") {
+      const stage: CallStage = { kind: "plan", confirmed: !planAwaitingRef.current };
       callStageRef.current = stage;
       setCallStage(stage);
     }
+    if (spoken && offer.say) realtimeCallRef.current?.say(offer.say);
+  };
+  presentCallOfferRef.current = presentCallOffer;
+  // Refused or answered: the card leaves, and the same plan stays exactly as it was.
+  const leaveCallOffer = () => {
+    setCallOfferQueued(null);
+    setCallOpportunity(null);
   };
 
   // Each engine reply during a call decides what the call screen shows next (redesign §4).
   const noteCallReply = (data: { intent?: string; say?: string; offerSay?: string | null; itinerary?: Itinerary | null; proposal?: { id?: string } | null; directions?: (ChatDirections & { originId?: string | null }) | null; map?: { view?: string; focusId?: string | null } | null; sources?: AssistantSource[]; opportunity?: AssistantSource | null; plan?: { status?: string; changedBy?: string | null } | null; comparison?: CallComparison | null; resources?: typeof callResources }) => {
     if (data.resources) setCallResources(data.resources);
-    const onOffer = callStageRef.current.kind === "offer";
     // Two things weighed side by side, the recommended one marked; any other reply ends the comparison.
     const compared = data.intent === "compare" && data.comparison?.sides?.length === 2 && Array.isArray(data.sources) && data.sources.length === 2 ? data.comparison : null;
     setCallComparison(compared);
@@ -1417,8 +1413,6 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
       else leaveCallOffer();
       return;
     }
-    // «لا» to the suggestion (said through the engine): the same draft comes back, untouched.
-    if (onOffer && !data.opportunity?.id && !data.map && !data.directions?.targetId) { leaveCallOffer(); return; }
     // V9.4: the map and the route are their own thing — no plan needed, and nothing is added to one.
     if (data.map?.view === "tour" && !isPitch) { void showCallTour(); return; }
     if (data.map?.view === "map") { setMapPath(null); setCallStage({ kind: "map", focusId: data.map.focusId ?? null }); return; }
@@ -1698,9 +1692,10 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
       const offerLater = !stale && Boolean(data.itinerary && data.opportunity?.id);
       return {
         draft: typeof data.say === "string" && data.say ? data.say : data.message,
-        ...(offerLater ? { اقتراح_لاحق: "عندك اقتراح واحد لهذا الجدول، وسيعرضه التطبيق ببطاقة مستقلة بعد لحظات ويبلغك وقتها. لا تذكره الآن ولا تعتمد الجدول من نفسك." } : {}),
         intent: data.intent,
-        facts: data.facts ?? null,
+        // The suggestion is said in its own line a moment later; it is kept out of this result so the
+        // voice has nothing to announce or to say twice.
+        facts: offerLater && data.facts ? Object.fromEntries(Object.entries(data.facts as Record<string, unknown>).filter(([key]) => key !== "فرصة_مقترحة_تحتاج_موافقة_الزائر")) : data.facts ?? null,
         حالة_الجدول: data.proposal ? "اقتراح مفتوح ينتظر قرار الزائر؛ المسار الحالي لم يتغيّر" : data.itinerary ? `${data.plan?.changedBy === "visitor_command" ? "عُدّل بأمر الزائر؛ " : "بُني وعُرض؛ "}${planState}` : planState,
         proposal: data.proposal ? { pending: true, id: data.proposal.id, note: stale ? "اقتراح محفوظ لكنه غير معروض لأن الزائر طلب شيئًا أحدث" : "الاقتراح ظاهر للزائر وينتظر موافقته الصريحة" } : null,
         handoff: Boolean(data.handoff),
@@ -1799,10 +1794,9 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
     });
     setCallOfferQueued((current) => (current?.card.id === item.id ? null : current));
     // V9.4 scene 4: the card leaves and the very same draft comes back; nothing is rebuilt.
-    if (callStageRef.current.kind === "offer") leaveCallOffer();
-    else setCallOpportunity((current) => (current?.id === item.id ? null : current));
+    setCallOpportunity((current) => (current?.id === item.id ? null : current));
     await afterRender();
-    return { recorded: true, item: item.name, note: "سُجّل الرفض ولن تُقترح مرة ثانية في هذه الزيارة. الجدول نفسه رجع على الشاشة بدون أي تغيير. قل فقط: «أبشر، نخليه مثل ما هو.»", الشاشة: screenNow() };
+    return { recorded: true, item: item.name, note: "سُجّل الرفض ولن تُقترح مرة ثانية في هذه الزيارة. الجدول نفسه باقٍ بدون أي تغيير. قل فقط: «أبشر، نخليه مثل ما هو.»", الشاشة: screenNow() };
   };
 
   useEffect(() => {
@@ -2847,18 +2841,6 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
         : null;
       return { kind: "map", focusName: focused, tour: Boolean(callStage.tour) };
     }
-    // V9.4 scene 2: the suggestion by itself — what it is, what it costs, how long, where, and why now.
-    if (callStage.kind === "offer" && callOpportunity) {
-      const detail = callOpportunity.opportunity;
-      const card = callCard(callOpportunity);
-      return {
-        kind: "offer", busy: callWorking,
-        card: { ...card, facts: [...card.facts.filter((fact) => fact.icon !== "place"), ...(callOpportunity.zoneName ? [{ icon: "place" as const, text: callOpportunity.zoneName }] : [])] },
-        highlight: detail?.offering ? `${detail.trending ? "عليه ترند: " : "جرّبوا: "}${detail.offering.name}${detail.offering.priceSar ? ` · ${detail.offering.priceSar} ريال` : ""}` : detail?.trending ? "عليه ترند هالأيام" : null,
-        // Why it fits, without repeating what the highlight already says.
-        why: (callOpportunity.reasons ?? []).filter((reason) => !(detail?.trending && /ترند/.test(reason))).slice(0, 2).join("، ") || (detail?.beforeStopName ? `بطريقكم قبل ${detail.beforeStopName}` : null),
-      };
-    }
     if (callStage.kind === "plan" && it?.stops.length) {
       // V9.4 scene 3: the stop the visitor just accepted is marked in the same draft.
       const stops = it.stops.map((stop, index) => callStop(stop, index, stop.act_id === callAddedId ? "added" : null));
@@ -2872,7 +2854,12 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
         cost: cost > 0 ? `${cost} ريال${callResources?.costIsEstimate ? " تقريبًا" : ""}` : "مجانًا",
         left: callResources?.budgetLeftSar != null ? `باقي ${callResources.budgetLeftSar} ريال` : null,
       };
-      return { kind: "plan", stops, focus: added >= 0 ? added : said, confirmed: callStage.confirmed, busy: callConfirmBusy, summary };
+      // One suggestion, as a small card with the plan it belongs to (the plan stays visible).
+      const detail = callOpportunity?.opportunity;
+      const suggestion = callOpportunity && !it.stops.some((stop) => stop.act_id === callOpportunity.id)
+        ? { ...callCard(callOpportunity), description: [detail?.offering ? `${detail.trending ? "عليه ترند: " : ""}${detail.offering.name}` : null, ...(callOpportunity.reasons ?? []).filter((reason) => !/ترند/.test(reason)).slice(0, 1)].filter(Boolean).join("، ") || undefined }
+        : null;
+      return { kind: "plan", stops, focus: added >= 0 ? added : said, confirmed: callStage.confirmed, busy: callConfirmBusy, summary, opportunity: suggestion };
     }
     return { kind: "base" };
   })();
@@ -2896,14 +2883,12 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
       const cards = callView.cards as CallCard[];
       return { view: callView.kind, items: cards.map((card) => ({ id: card.id, name: card.name, note: factsNote(card) })), selectedId: cards[Math.max(0, callView.focus)]?.id ?? null, plan, proposal, minimizedOn };
     }
-    if (callView.kind === "offer") {
-      return { view: "offer", plan, proposal, minimizedOn, opportunity: { id: callView.card.id, name: callView.card.name, note: [callView.highlight, callView.why, factsNote(callView.card)].filter(Boolean).join("؛ ") } };
-    }
     if (callView.kind === "plan") {
       return {
         view: "plan",
         items: callView.stops.map((stop) => ({ id: stop.actId, name: stop.name, note: `${stop.time}${stop.state === "past" ? "، انتهت" : stop.state === "current" ? "، جارية الآن" : stop.state === "next" ? "، الجاية" : ""}` })),
         plan, proposal, minimizedOn,
+        opportunity: callView.opportunity ? { id: callView.opportunity.id, name: callView.opportunity.name, note: [callView.opportunity.description, factsNote(callView.opportunity)].filter(Boolean).join("؛ ") } : null,
         summary: callView.summary ? [`${callView.summary.stops} محطات`, callView.summary.hours, callView.summary.cost, callView.summary.left].filter(Boolean).join("، ") : null,
       };
     }
@@ -3266,9 +3251,9 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
             onInterrupt={voiceMode === "browser" && voiceState === "speaking" ? () => { voiceCallRef.current?.interrupt(); } : null}
             persona={callPersona}
             onDismissOpportunity={(card) => {
-              // V9.4 scene 4: the same draft comes back as it was, and the voice says one short line.
+              // The card leaves, the plan stays as it was, and the voice says one short line.
               leaveCallOffer();
-              realtimeCallRef.current?.notify("[حدث من التطبيق] الزائر رفض الاقتراح من زر الشاشة، والجدول نفسه رجع بدون تغيير. قل فقط: «أبشر، نخليه مثل ما هو.»");
+              realtimeCallRef.current?.say("أبشر، نخليه مثل ما هو.");
               // The same memory the voice uses: a refused suggestion is not offered again.
               void durableRequest(`/api/v1/events/${encodeURIComponent(eventSlug)}/assistant/opportunity`, { method: "POST", body: JSON.stringify({ itemId: card.id, decision: "declined" }) }).catch(() => undefined);
             }}
@@ -3293,12 +3278,12 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
               if (card.canAdd) {
                 // The engine adds it (or proposes the change); in a live call WANEES then says what happened.
                 // Picked out of a comparison, it is a choice between the two: it can take the other one's place.
-                void sendChat(callComparison?.sides.some((side) => side.id === card.id) ? `خلنا على ${card.name}` : `أضف ${card.name} لمساري`, true).then((reply) => { if (reply?.text) realtimeCallRef.current?.notify(reply.text); });
+                void sendChat(callComparison?.sides.some((side) => side.id === card.id) ? `خلنا على ${card.name}` : `أضف ${card.name} لمساري`, true).then((reply) => { if (reply?.text) realtimeCallRef.current?.say(reply.text); });
               } else if (!isPitch) void startCallNav(card.id, card.name);
             }}
             onStop={isPitch ? null : (stop) => void startCallNav(stop.actId, stop.name)}
             onSimulate={() => { if (callRoute) showDirectionsOnMap(callRoute, { fix: null, simulate: true, inCall: true }); }}
-            onConfirmPlan={() => void confirmPlanInCall().then((result) => { if (result.saved) realtimeCallRef.current?.notify("[حدث من التطبيق] الزائر اعتمد الجدول من زر الشاشة وتم حفظه. قل فقط: «تم، حفظته لك.»"); })}
+            onConfirmPlan={() => void confirmPlanInCall().then((result) => { if (result.saved) realtimeCallRef.current?.say("تم، حفظته لك."); })}
             onOpenPlan={() => minimizeCall("itinerary")}
             onProposal={(decision) => void resolveReplanProposal(decision)}
           />
