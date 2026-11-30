@@ -338,9 +338,9 @@ export function opportunitySay(analysis: OpportunityAnalysis) {
   // The suggestion itself with why it is possible now: the time allows it, and the budget has room.
   const time = analysis.resources.freeMinutes > 0;
   const money = analysis.resources.budgetLeftSar != null && analysis.resources.budgetLeftSar > 0;
-  const why = time && money ? "، الوقت يسمح والميزانية باقي منها" : time ? "، الوقت يسمح" : money ? "، الميزانية باقي منها" : "";
+  const lead = time && money ? "ترا باقي وقت كافي وعلى ميزانيتكم، " : time ? "ترا باقي وقت كافي، " : money ? "ترا باقي من ميزانيتكم، " : "";
   const thing = best.offering ? `${best.offering.name}${best.trending ? " اللي عليه ترند" : ""}` : `«${best.name}»`;
-  return `ترا يمدي نضيف لكم ${thing}${why}. أضيفه؟`;
+  return `${lead}إذا حابين أضيف لكم ${thing}؟`;
 }
 
 /** The compact facts the voice or the composer may say; nothing outside them. */

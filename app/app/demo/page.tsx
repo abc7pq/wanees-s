@@ -2799,6 +2799,8 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
       facts, inPlan, canAdd: isActivity && !inPlan && option.priceSar != null && option.eligibilityKnown !== false,
     };
   };
+  // A card shown as the alternative to a stop: choosing it swaps that stop, it does not add a second one.
+  const swapTargetFor = (id: string) => (callStage.kind === "cards" ? (callStage.items.find((item) => item.id === id) as (AssistantSource & { swapForName?: string }) | undefined)?.swapForName : undefined) ?? null;
   const callView: CallStageView = (() => {
     if (callStage.kind === "proposal" && replanProposal) {
       const added = new Set((replanProposal.diff.added ?? []).map((item) => item.name));
@@ -3278,7 +3280,7 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
               if (card.canAdd) {
                 // The engine adds it (or proposes the change); in a live call WANEES then says what happened.
                 // Picked out of a comparison, it is a choice between the two: it can take the other one's place.
-                void sendChat(callComparison?.sides.some((side) => side.id === card.id) ? `خلنا على ${card.name}` : `أضف ${card.name} لمساري`, true).then((reply) => { if (reply?.text) realtimeCallRef.current?.say(reply.text); });
+                void sendChat(callComparison?.sides.some((side) => side.id === card.id) ? `خلنا على ${card.name}` : swapTargetFor(card.id) ? `بدّل ${swapTargetFor(card.id)} بـ${card.name}` : `أضف ${card.name} لمساري`, true).then((reply) => { if (reply?.text) realtimeCallRef.current?.say(reply.text); });
               } else if (!isPitch) void startCallNav(card.id, card.name);
             }}
             onStop={isPitch ? null : (stop) => void startCallNav(stop.actId, stop.name)}

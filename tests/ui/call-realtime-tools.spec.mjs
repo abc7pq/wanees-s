@@ -293,8 +293,8 @@ test("V9.4: the suggestion is a small card with the plan, said as the suggestion
   await expect(card.getByRole("button", { name: "أضفه" })).toBeVisible();
   await expect(card.getByRole("button", { name: "لا شكرًا" })).toBeVisible();
   // The voice is asked to say the suggestion itself with its reason; nothing describes the screen to it.
-  const line = await toldToSay(page, "ترا يمدي نضيف لكم");
-  expect(line).toMatch(/«ترا يمدي نضيف لكم [^»]*(?:الوقت يسمح|الميزانية باقي منها)[^»]* أضيفه؟»/);
+  const line = await toldToSay(page, "إذا حابين أضيف لكم");
+  expect(line).toMatch(/«ترا باقي (?:وقت كافي|من ميزانيتكم)[^»]*إذا حابين أضيف لكم [^»]*؟»/);
   expect(line).not.toMatch(/بطاقة|ظهر|سيظهر|حدث من التطبيق/);
   expect((await sent(page)).some((event) => /system_nudge/.test(event.item?.content?.[0]?.text ?? "") && /اقتراح/.test(event.item.content[0].text))).toBe(false);
   // The model learns the card's stable id from the screen state.
@@ -389,7 +389,7 @@ test("V9.4 by touch: «لا شكرًا» keeps the draft, the button approves, a
     await page.evaluate(() => { window.__rt.sent.length = 0; });
     await page.waitForTimeout(5_000);
     await expect(call.locator(".vc")).toHaveAttribute("data-stage", "map");
-    expect((await sent(page)).some((event) => /ترا يمدي/.test(event.response?.instructions ?? ""))).toBe(false);
+    expect((await sent(page)).some((event) => /إذا حابين أضيف/.test(event.response?.instructions ?? ""))).toBe(false);
   }
 });
 

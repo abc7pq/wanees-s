@@ -105,10 +105,15 @@ export function createRealtimeController(options: RealtimeControllerOptions) {
   let audioStartedAt: number | null = null;
   let lastContext = "";
   const SPEAK_PREFIX = "\u0001say:";
+  let lineInFlight: string | null = null;
+  const lineRetried = new Set<string>();
   const flushNudge = () => {
     if (!started || responding || toolsRunning > 0 || userSpeaking || ended || endRequested || !pendingNudges.length) return;
     responding = true;
     const next = pendingNudges.shift()!;
+    // A line the app asked for must reach the visitor: if this response is cut before it is heard (a
+    // noise, a cough, the visitor's own voice), it is said once more at the next quiet moment.
+    lineInFlight = next.startsWith(SPEAK_PREFIX) ? next : null;
     (next.startsWith(SPEAK_PREFIX) ? speakEvents(next.slice(SPEAK_PREFIX.length)) : nudgeEvents(next)).forEach((event) => options.send(event));
   };
 
@@ -317,6 +322,8 @@ export function createRealtimeController(options: RealtimeControllerOptions) {
         const output = Array.isArray(event.response?.output) ? event.response.output : [];
         const calls = output.filter((item: any) => item?.type === "function_call" && typeof item.call_id === "string") as FunctionCall[];
         const cut = interrupted || event.response?.status === "cancelled";
+        if (cut && lineInFlight && !lineRetried.has(lineInFlight)) { lineRetried.add(lineInFlight); pendingNudges.unshift(lineInFlight); }
+        lineInFlight = null;
         if (cut) {
           // The visitor spoke over this response: its tool calls are not run. A finished call item still
           // gets an output so the conversation stays well-formed; the server answers the new speech itself.

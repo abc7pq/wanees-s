@@ -129,9 +129,9 @@ const nav = (text, context = {}) => parseNavigation(text, site, { plan: null, no
   const line = opportunitySay(analysis);
   if (analysis.best) {
     assert.ok(line.length <= 110, `one line: ${line}`);
-    assert.match(line, /^ترا يمدي نضيف لكم /, "the suggestion itself, never an announcement about the screen");
-    assert.match(line, /الوقت يسمح|الميزانية باقي منها/, "with why it is possible now");
-    assert.match(line, /أضيفه؟$/, "it ends by asking, never by adding");
+    assert.match(line, /إذا حابين أضيف لكم /, "the suggestion itself, never an announcement about the screen");
+    assert.match(line, /^ترا باقي (?:وقت كافي|من ميزانيتكم)/, "with why it is possible now");
+    assert.match(line, /؟$/, "it ends by asking, never by adding");
     assert.doesNotMatch(line, /ونيس/, "first person: WANEES does not talk about WANEES");
     assert.ok(line.includes(analysis.best.offering?.name ?? analysis.best.name), "it names the thing itself");
   }
@@ -169,15 +169,15 @@ const nav = (text, context = {}) => parseNavigation(text, site, { plan: null, no
   const call = personaInstructions("call", true);
   const top = call.indexOf("# أهم القواعد");
   assert.ok(top > 0 && top < 1200, "the priority rules come first, right after the identity");
-  for (const line of ["«زوجتي ودها مسرحية» = ابحث عن المسرحيات واعرضها الآن.", "لا تقل «إذا تبي أبحث لك»", "ولا تصف ما يحدث على الشاشة", "ترا يمدي نضيف لكم"]) assert.ok(call.includes(line), line);
+  for (const line of ["«زوجتي ودها مسرحية» = ابحث عن المسرحيات واعرضها الآن.", "لا تقل «إذا تبي أبحث لك»", "ولا تصف ما يحدث على الشاشة", "إذا حابين أضيف لكم"]) assert.ok(call.includes(line), line);
   assert.ok(!call.includes("ببطاقة مستقلة") && !call.includes("يختفي مؤقتًا"), "the separate-scene wording is gone");
   assert.ok(call.length < 26500, `the call prompt is shorter than V9.4's 30k: ${call.length}`);
   const { REALTIME_TOOLS } = await import("./realtime-session.ts");
   assert.match(REALTIME_TOOLS[0].description, /بدون استئذان لأي رغبة/);
   const { speakEvents } = await import("./realtime-call.ts");
-  const said = speakEvents("ترا يمدي نضيف لكم عصير قصب، الوقت يسمح. أضيفه؟");
+  const said = speakEvents("ترا باقي وقت كافي، إذا حابين أضيف لكم عصير قصب؟");
   assert.equal(said.length, 1, "no description of the screen is sent with it");
-  assert.match(said[0].response.instructions, /«ترا يمدي نضيف لكم عصير قصب، الوقت يسمح\. أضيفه؟»/);
+  assert.ok(said[0].response.instructions.includes("«ترا باقي وقت كافي، إذا حابين أضيف لكم عصير قصب؟»"));
   assert.equal(said[0].response.tool_choice, "none");
 }
 

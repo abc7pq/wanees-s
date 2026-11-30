@@ -853,7 +853,14 @@ export async function POST(request: Request, context: Context) {
       answer = currentPlan ? "ما عندك محطات جاية أعرض لها بدائل." : "نبني لك المسار أولًا، وبعدها أعرض لك بدائل أي محطة.";
       assistantResultType = "CLARIFICATION";
     } else {
-      const options = listAlternatives(site, planningProfile, currentPlan, target.id, nowMin, decision.preferenceHint, decision.moodHint);
+      // One alternative, and only one that really goes in: each candidate is tried as the swap itself, and
+      // kept only when the engine places it in that stop's place with every other stop still there.
+      const others = currentPlan.stops.filter((stop) => stop.act_id !== target.id).map((stop) => stop.act_id);
+      const options = listAlternatives(site, planningProfile, currentPlan, target.id, nowMin, decision.preferenceHint, decision.moodHint, 8).filter(({ activity }) => {
+        const tried = applyAgentModification({ ...decision, intent: "swap", tool: "modify_itinerary", targetId: target.id, replacementId: activity.id, needsClarification: false }, site, planningProfile, structuredClone(currentPlan), nowMin, live?.events, { keepFree: spoken }).plan;
+        const now = new Set((tried?.stops ?? []).map((stop) => stop.act_id));
+        return now.has(activity.id) && !now.has(target.id) && others.every((id) => now.has(id));
+      }).slice(0, 1);
       sources = options.map(({ activity, reasons }) => ({
         ...sourceForActivity(activity, session.catalogVersionId),
         zoneName: site.zones.get(activity.zone)?.name ?? activity.zone,
@@ -861,13 +868,13 @@ export async function POST(request: Request, context: Context) {
         swapFor: target.id,
         swapForName: target.name,
       }));
-      const names = options.map(({ activity }) => `«${activity.name}»`);
+      const pick = options[0];
       answer = english
-        ? options.length
-          ? `Instead of «${target.name}», these fit your time: ${names.join(" or ")}. Pick one on its card and I'll prepare a swap proposal; your plan only changes if you approve it.`
+        ? pick
+          ? `Instead of «${target.name}» I recommend «${pick.activity.name_en ?? pick.activity.name}»: it fits your time and budget. Shall I swap it?`
           : `Nothing else fits in place of «${target.name}» with the same time and budget. I can remove it and reorder the rest if you like.`
-        : options.length
-          ? `بدل «${target.name}» يدخل في وقتك ${names.join(" أو ")}. اختر من البطاقات وأجهز لك اقتراح التبديل، ومسارك ما يتغيّر إلا بموافقتك.`
+        : pick
+          ? `أرشح لكم «${pick.activity.name}» بدل «${target.name}»، ${pick.reasons[0]} وتدخل في وقتكم وميزانيتكم. أبدّلها؟`
           : `ما لقيت بديل يدخل مكان «${target.name}» بنفس الوقت والميزانية. أقدر أشيلها وأعيد ترتيب الباقي إذا تبي.`;
       assistantResultType = "TOOL_RESULT";
       if (options.length) {
@@ -1464,7 +1471,7 @@ export async function POST(request: Request, context: Context) {
     : decision.intent === "search" && sources.length > 1 ? "حطيت لك أفضل الخيارات."
     : decision.intent === "search" && sources.length === 1 ? `أرشح لك «${sources[0].name}»!`
     : decision.intent === "schedule" && sources.length ? "هذي العروض الجاية."
-    : decision.intent === "alternatives" && sources.length ? "هذي البدائل، اختر منها."
+    : decision.intent === "alternatives" && sources.length ? `أرشح لكم «${sources[0].name}» بدالها، أبدّلها؟`
     : answer;
 
   return jsonData(request, {
