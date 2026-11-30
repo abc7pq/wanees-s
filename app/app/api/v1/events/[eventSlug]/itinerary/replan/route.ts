@@ -1,5 +1,6 @@
 import { hasStaleDelay, replan } from "@/engine/route.ts";
 import { Site } from "@/engine/site.ts";
+import { scheduleForVisit } from "@/lib/prototype-mode";
 import type { CrowdEvent, Itinerary } from "@/engine/types.ts";
 import { prisma } from "@/lib/db";
 import { loadSessionCatalog } from "@/lib/db-catalog";
@@ -327,7 +328,7 @@ export async function POST(request: Request, context: Context) {
     }))
   );
   const after = relevant && !decided
-    ? replan(new Site(catalogResult.catalog), profile, before, nowMinute, urgent ? cancelled : live.events)
+    ? replan(new Site(scheduleForVisit(catalogResult.catalog, session.preferences?.startMinute)), profile, before, nowMinute, urgent ? cancelled : live.events)
     : before;
   const diff = diffItinerary(before, after);
   const incentive = diff.changed ? await selectLiveIncentive(session, live, after) : null;

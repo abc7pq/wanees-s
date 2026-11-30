@@ -32,8 +32,10 @@ import {
   shortAnswer,
   type StoredItinerary,
 } from "@/lib/assistant";
+import { parseNavigation } from "@/lib/navigation-intent";
+import { prototypeScenariosEnabled, scheduleForVisit } from "@/lib/prototype-mode";
 import { compareOptions, comparisonFacts, findComparison, pickFromComparison, type Comparison } from "@/lib/compare";
-import { findOpportunities, opportunityFacts, opportunityLine, remainingResources, resourcesLine, type OpportunityAnalysis } from "@/lib/opportunities";
+import { findOpportunities, opportunityFacts, opportunityLine, opportunitySay, remainingResources, resourcesLine, type OpportunityAnalysis } from "@/lib/opportunities";
 import { parseSaidWindow, resolveSaidWindow, windowNote } from "@/lib/visit-window";
 import { composeReply } from "@/lib/llm";
 import { guardrailReply, guardrailTopic } from "@/lib/agent-guardrails";
@@ -199,12 +201,13 @@ export async function POST(request: Request, context: Context) {
   });
   const visit = resolveVisitWindow(catalogResult.catalog, session.preferences, clock.nowMinute);
   const profile = visit.profile;
-  const site = new Site(catalogResult.catalog);
+  // V9.4: a visit said for before the opening keeps its hours; the scenario's schedule is placed on them.
+  let site = new Site(scheduleForVisit(catalogResult.catalog, session.preferences?.startMinute));
   const latest = await loadLatestItinerary(session.id, session.eventId, session.catalogVersionId);
   const currentPlan = latest
     ? toEngineItinerary(latest as unknown as StoredItinerary, catalogResult.catalog, profile)
     : null;
-  const nowMin = visitNowMinute(visit, clock.nowMinute);
+  let nowMin = visitNowMinute(visit, clock.nowMinute);
   const persistedContext = readAssistantContext(session.assistantContext, session.assistantContextExpiresAt);
   // V9.1: the item the visitor means on their screen («الثانية», «هذي», «كيف أروح له؟»). The client sends
   // its catalog id; here it becomes what «it» refers to, exactly like the last suggestion in a chat.
@@ -231,7 +234,10 @@ export async function POST(request: Request, context: Context) {
   const visitorMessage = implied?.message ?? saidMessage;
   // A suggestion WANEES made is waiting for an answer: a short yes adds it, a short no is remembered.
   const pendingOpportunityId = persistedContext?.lastOpportunityId && site.activities.has(persistedContext.lastOpportunityId) ? persistedContext.lastOpportunityId : null;
-  const opportunityAnswer = pendingOpportunityId && parsed.data.message && !activePendingChange ? shortAnswer(saidMessage) : null;
+  // V9.4: the map and directions are understood on their own, before anything else is read into the
+  // sentence: an origin and a destination, the next stop of the plan, the whole route, or just the map.
+  const navRequest = parsed.data.message ? parseNavigation(saidMessage, site, { plan: currentPlan, nowMin, focusId: focusItem }) : null;
+  const opportunityAnswer = pendingOpportunityId && parsed.data.message && !activePendingChange && !navRequest ? shortAnswer(saidMessage) : null;
   if (persistedContext?.lastOpportunityId) {
     // Answered or not, the question is asked once: the next message closes it. «لا لا، أبي شي أرخص»
     // refuses it and asks for something else: the refusal is remembered, and the rest is a new request.
@@ -284,7 +290,10 @@ export async function POST(request: Request, context: Context) {
   const originSplit = isTypedMessage ? splitOriginTarget(visitorMessage) : null;
   // A kiosk never moves: its own node is the origin, whatever is said or sent (audit 5.2).
   const atKiosk = kioskPosition(session);
-  const spokenOriginZone = originSplit && !atKiosk ? zoneFromText(site, originSplit.originText) : null;
+  // «أنا عند KSA1، دلني على…»: the gate or zone the visitor named is where they are (a stop of the plan
+  // used as the origin of a leg is not a statement about where they stand).
+  const navOriginZone = navRequest?.kind === "route" && navRequest.from?.zone && !navRequest.fromStop && site.zones.has(navRequest.from.zone) ? navRequest.from.zone : null;
+  const spokenOriginZone = atKiosk ? null : navOriginZone ?? (originSplit ? zoneFromText(site, originSplit.originText) : null);
   // Audit 3.1: where the visitor is. A place said in this message wins, then a fresh GPS or kiosk node
   // (validated against this event's walkway graph), then a place said in the last 20 minutes.
   const positionAt = new Date();
@@ -376,7 +385,7 @@ export async function POST(request: Request, context: Context) {
   // start applies while the visit has not begun (a plan under way keeps its start and gets the new end).
   const startedVisit = visitStarted(currentPlan, nowMin);
   const saidWindow = conversational ? parseSaidWindow(visitorMessage) : null;
-  const resolvedWindow = saidWindow ? resolveSaidWindow(saidWindow, { from: openingMinute, to: closingMinute }, clock.nowMinute) : null;
+  const resolvedWindow = saidWindow ? resolveSaidWindow(saidWindow, { from: openingMinute, to: closingMinute }, clock.nowMinute, prototypeScenariosEnabled()) : null;
   const windowStart = resolvedWindow && applied && (!latest || !startedVisit) ? resolvedWindow.startMinute : null;
   if (applied && resolvedWindow) {
     const minutes = windowStart != null ? resolvedWindow.durationMin : Math.max(30, resolvedWindow.endMinute - profile.start_min);
@@ -420,6 +429,11 @@ export async function POST(request: Request, context: Context) {
   else if (category) decision = { ...decision, intent: ["food", "shopping", "shows"].includes(category) && !/وين|اين|اقرب|قريب|دلني|where|nearest|closest|near/i.test(visitorMessage) ? "search" : "location", needsClarification: false };
   // The profile every plan built from this message uses: what is stored plus what was just understood.
   const understoodVisit = applied ? resolveVisitWindow(catalogResult.catalog, preferencesNow, clock.nowMinute) : visit;
+  if (windowStart != null) {
+    // The hours just said decide the schedule the planner sees and where «now» stands in the visit.
+    site = new Site(scheduleForVisit(catalogResult.catalog, windowStart));
+    nowMin = visitNowMinute(understoodVisit, clock.nowMinute);
+  }
   // «وش أسوي بالوقت الباقي؟»، «كم باقي من ميزانيتي؟»: the remaining time and budget, and one real opportunity.
   if (!opportunityAnswer && !planIntent && !category && !resting && latest && ["search", "chat", "unknown", "status", "explain"].includes(decision.intent) && isOpportunityRequest(visitorMessage)) {
     decision = { ...decision, intent: "opportunity", tool: "find_opportunities", needsClarification: false };
@@ -439,7 +453,7 @@ export async function POST(request: Request, context: Context) {
   // «الأولى» / «خلنا على X» right after a comparison: the visitor picked one of the two. It joins the route,
   // or takes the place of the other one when that one is already a stop.
   const comparedBefore = compareContext?.lastCompareIds ?? [];
-  const pickedId = !typedProposalDecision && ["search", "unknown", "chat", "explain", "add"].includes(decision.intent) && comparedBefore.length === 2
+  const pickedId = !typedProposalDecision && !navRequest && ["search", "unknown", "chat", "explain", "add"].includes(decision.intent) && comparedBefore.length === 2
     ? pickFromComparison(visitorMessage, site, comparedBefore) : null;
   if (pickedId && site.activities.has(pickedId)) {
     const otherId = comparedBefore.find((id) => id !== pickedId)!;
@@ -450,7 +464,7 @@ export async function POST(request: Request, context: Context) {
   }
   // A name inside the question can look like a new detail about the visit («…ولا مزرعة الحيوانات؟»): being
   // torn between two named things is still a comparison, never a rebuild.
-  const comparePair = !pickedId && ["search", "unknown", "chat", "explain", "location", "alternatives", "profile", "build", "add", "status", "schedule"].includes(decision.intent) && !typedProposalDecision
+  const comparePair = !pickedId && !navRequest && ["search", "unknown", "chat", "explain", "location", "alternatives", "profile", "build", "add", "status", "schedule"].includes(decision.intent) && !typedProposalDecision
     ? findComparison(visitorMessage, site, { recentIds: [...(compareContext?.lastCompareIds ?? []), ...(compareContext?.lastSearchIds ?? [])], focusId: focusItem })
     : null;
   if (comparePair) decision = { ...decision, intent: "compare", tool: "compare_options", needsClarification: false };
@@ -464,10 +478,15 @@ export async function POST(request: Request, context: Context) {
   let assistantResultType = "ANSWER";
   let itineraryId = latest?.id ?? null;
   let handoffId: string | null = null;
+  // V9.4: the visitor said no to the suggestion in this turn (the plan stays exactly as it was).
+  let declinedNow = false;
   let clarifyOptions: Array<{ id: string; name: string }> = [];
   // Names the rewritten reply must keep (the stops dropped because the youngest child is too young).
   let profileMentions: string[] = [];
   let directionsBrief: WalkingBrief | null = null;
+  // V9.4: where the route starts when the visitor named it, and what the map should open on.
+  let navOriginId: string | null = null;
+  let mapView: { view: "map" | "tour"; focusId: string | null } | null = null;
   // "alternatives" changes nothing, but must skip cancelled or delayed activities like a real swap.
   const canChangePlan = ["build", "shorten", "remove", "swap", "add", "move", "profile", "alternatives"].includes(decision.intent);
   const live = canChangePlan
@@ -512,6 +531,48 @@ export async function POST(request: Request, context: Context) {
         ? "That proposal is no longer available, so nothing was changed. Tell me what you'd like and I'll prepare a new one."
         : "ما عاد هذا الاقتراح متاحًا، وما تغيّر شيء في مسارك. قل لي وش تبي وأجهز لك اقتراحًا جديدًا.";
     assistantResultType = "ANSWER";
+  } else if (navRequest) {
+    // V9.4: the map and directions work without a plan, and never add the place to one.
+    decision = { ...decision, intent: "location", tool: "get_route", needsClarification: false };
+    assistantResultType = "TOOL_RESULT";
+    const sourceFor = (target: { kind: string; id: string; name: string }) => {
+      const activity = target.kind === "activity" ? site.activities.get(target.id) : undefined;
+      const location = target.kind === "location" ? site.locations.get(target.id) : undefined;
+      return activity ? { ...sourceForActivity(activity, session.catalogVersionId), zoneName: site.zones.get(activity.zone)?.name ?? activity.zone }
+        : location ? sourceForLocation(location, site, session.catalogVersionId)
+        : { kind: "zone" as const, id: target.id, name: target.name, zoneName: target.name, sourceRef: `catalog:${session.catalogVersionId}/zone:${target.id}` };
+    };
+    if (navRequest.kind === "no_plan") {
+      answer = english ? "You have no plan yet. Shall I build one?" : "ما عندك جدول للحين. أرتب لك واحد؟";
+      assistantResultType = "CLARIFICATION";
+    } else if (navRequest.kind === "tour") {
+      mapView = { view: "tour", focusId: null };
+      sources = sourceRowsForPlan(currentPlan, site, session.catalogVersionId);
+      answer = english ? "Here is your whole route on the map." : "هذا مسارك كامل على الخريطة.";
+    } else if (navRequest.kind === "map") {
+      mapView = { view: "map", focusId: navRequest.focus?.id ?? null };
+      sources = navRequest.focus ? [sourceFor(navRequest.focus)] : [];
+      answer = navRequest.focus ? (english ? `Here is «${navRequest.focus.name}» on the map.` : `هذي «${navRequest.focus.name}» على الخريطة.`) : (english ? "Here is the map." : "هذي الخريطة.");
+    } else {
+      const from = navRequest.from;
+      const to = navRequest.to;
+      const origin = from ? null : visitorOrigin();
+      const originZone = from?.zone ?? origin?.zone ?? null;
+      sources = [sourceFor(to)];
+      if (originZone && to.zone) {
+        const snapshots = await loadCurrentCrowdSnapshots(prisma, session.eventId, session.catalogVersionId, new Date()).catch(() => []);
+        const levels = new Map(snapshots.filter((snapshot) => snapshot.source !== "SIMULATED" || snapshot.eventUpdate).map((snapshot) => [snapshot.zone.stableKey, snapshot.level]));
+        const brief = walkingBrief(site, {
+          originZone,
+          originSource: from ? "stop" : origin?.source === "gps" || origin?.source === "kiosk" || origin?.source === "spoken" ? "stop" : origin?.source,
+          targetId: to.id, targetName: to.name, targetNodeId: to.kind === "location" && site.routeGraphNodes.has(to.id) ? to.id : null, targetZone: to.zone,
+        }, levels);
+        // The origin is said as the visitor said it («بوابة KSA 1»), not as the zone it stands in.
+        directionsBrief = brief && from ? { ...brief, originName: from.name } : brief;
+        if (from) navOriginId = from.kind === "location" && site.routeGraphNodes.has(from.id) ? from.id : from.zone;
+      }
+      answer = directionsBrief ? describeWalkingBrief(directionsBrief) : (english ? `I found «${to.name}». Open directions to pick where you start.` : `لقيت «${to.name}». افتح الاتجاهات واختر نقطة الانطلاق.`);
+    }
   } else if (category && decision.intent !== "compare" && !pickedId) {
     // Audit 1.5/3.2: the category is a hard filter; the nearest members by real walking minutes from
     // where the visitor is (said in this message, else the best known origin). Never another category.
@@ -934,6 +995,7 @@ export async function POST(request: Request, context: Context) {
       declinedOpportunities.add(refused.id);
       contextToPersist = mergeAssistantContext(contextToPersist, { declinedOpportunityIds: [...declinedOpportunities] });
       contextChanged = true;
+      declinedNow = true;
       answer = english ? `No problem, I left «${refused.name_en ?? refused.name}» out. Your plan is unchanged.` : `تمام، ما أضفت «${refused.name}»، ومسارك مثل ما هو.`;
       assistantResultType = "ANSWER";
     } else if (!currentPlan) {
@@ -1381,8 +1443,35 @@ export async function POST(request: Request, context: Context) {
   });
   const ui = surface && validateA2uiMessages(surface).length === 0 ? surface : null;
 
+  // V9.4 — what is said aloud: a few words. The screen carries the details (the plan, the cards, the map),
+  // so the voice does not read them. A question, a safety answer or a failure keeps its full sentence.
+  const offerSay = offeredNow && opportunityAnalysis ? opportunitySay(opportunityAnalysis) : "";
+  const planShown = Boolean(updatedPlan && (!latest || applyDirectly));
+  const windowSaid = resolvedWindow && updatedPlan ? windowNote(resolvedWindow, { from: openingMinute, to: closingMinute }, "ar") : "";
+  // Scene 3: «إيه» to the suggestion on the screen — the same draft with that stop added.
+  const acceptedOffer = Boolean(pendingOpportunityId && updatedPlan?.stops.some((stop) => stop.act_id === pendingOpportunityId) && !currentPlan?.stops.some((stop) => stop.act_id === pendingOpportunityId));
+  const say = english || assistantResultType === "CLARIFICATION" || decision.needsClarification || handoffId ? answer
+    : declinedNow ? "أبشر، نخليه مثل ما هو."
+    : decision.intent === "compare" ? answer
+    : proposalPayload ? "جهزت لك التعديل، تعتمده؟"
+    : appliedDirectChange ? (decision.intent === "add" ? (acceptedOffer ? "تم، أضفتها." : "أضفتها لك.") : decision.intent === "remove" ? "تم، شلتها." : "تم، عدلتها.")
+    : (decision.intent === "build" || decision.intent === "profile") && planShown ? `جهزت لك الجدول، تقدر تطلع عليه.${windowSaid ? ` ${windowSaid}` : ""}`
+    : decision.intent === "add" && planShown ? "أضفتها لك."
+    : decision.intent === "opportunity" ? (offerSay || (opportunityAnalysis ? "ما فيه شي يستاهل تضيفونه الحين." : answer))
+    : decision.intent === "location" && mapView ? answer
+    : decision.intent === "location" && directionsBrief ? "أبشر، هذا طريقك."
+    : decision.intent === "location" && sources.length > 1 ? "هذي الأقرب لك."
+    : decision.intent === "search" && sources.length > 1 ? "حطيت لك أفضل الخيارات."
+    : decision.intent === "search" && sources.length === 1 ? `أرشح لك «${sources[0].name}»!`
+    : decision.intent === "schedule" && sources.length ? "هذي العروض الجاية."
+    : decision.intent === "alternatives" && sources.length ? "هذي البدائل، اختر منها."
+    : answer;
+
   return jsonData(request, {
       message: answer,
+      // V9.4: the short spoken line for the call and the browser voice; `message` stays the written reply.
+      say,
+      offerSay: offerSay || null,
       ui,
       intent: decision.intent,
       tool: decision.tool,
@@ -1394,7 +1483,9 @@ export async function POST(request: Request, context: Context) {
       next: describeNextStop(proposalPayload ? currentPlan : updatedPlan ?? currentPlan, nowMin),
       sources,
       warnings,
-      directions: directionsBrief,
+      directions: directionsBrief ? { ...directionsBrief, originId: navOriginId } : null,
+      // V9.4: the map to open (by itself, on a place, or with the whole plan); independent of any plan.
+      map: mapView,
       handoff: handoffId ? { id: handoffId, status: "OPEN" } : null,
       clock,
       // Audit 1.1/1.2: the reply language, the defaults a fresh plan used (tappable chips that type a

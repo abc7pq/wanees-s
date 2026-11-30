@@ -14,19 +14,20 @@ const profile = { ...defaultProfile(), companions_kids: true, youngest_child_age
 const plan = buildRoute(site, profile);
 
 // ————— V9.1: برومتات ونيس الجديدة بديلة عن القديمة، لكل قناة —————
-// V9.2 يُدمج فوق V9.1: النسخة تتغير، وكل ما في V9.1 باقٍ إلا سطرين يمنعان استكمال البيانات (أسفل الملف).
-assert.equal(PERSONA_VERSION, "wanees-agent-v9.2");
+// V9.2 يُدمج فوق V9.1، وV9.4 فوقهما: النسخة تتغير، والتعليمات اللي عارضتها V9.4 (الصوت الثابت، طول الرد،
+// التوجيه المربوط بالجدول، الاقتراح مع الجدول) انشالت ودخل بدالها نص V9.4 (أسفل الملف).
+assert.equal(PERSONA_VERSION, "wanees-agent-v9.4");
 const CHANNELS = ["text", "voice", "call", "kiosk"];
 for (const channel of CHANNELS) {
   // وضع النموذج الأولي مطفأ = برومتات V9.1 كما هي.
   const prompt = personaInstructions(channel, false);
-  assert.ok(prompt.startsWith("wanees-agent-v9.2"), `${channel}: the versioned persona`);
+  assert.ok(prompt.startsWith("wanees-agent-v9.4"), `${channel}: the versioned persona`);
   // 03 — WANEES CORE INTELLIGENCE
   for (const line of [
     "أنت «ونيس»، المرشد السعودي الذكي والشخصي للزائر داخل الفعالية.",
     "هدفك الأساسي جودة تجربة الزائر، وليس مجرد تنفيذ طلبه حرفيًا أو إنهاء المحادثة.",
     "فكّر أكثر مما تتكلم.", "استنتج أكثر مما تسأل.", "نفّذ أكثر مما تشرح.", "اكتشف الفرص بدل انتظار طلبها.",
-    "أنت رفيق سعودي رجولي، ذكي، لبق، ودود، سريع الفهم وواثق دون مبالغة.",
+    "أنت رفيق سعودي ذكي، لبق، ودود، سريع الفهم وواثق دون مبالغة، تتكلم بعفوية وحيوية وتستمع فور مقاطعتك.",
     "تحدث باللهجة السعودية البيضاء بنجدية خفيفة وطبيعية.",
     "لا تغيّر اللغة بسبب كلمة أجنبية أو اسم إنجليزي وسط حديث عربي.",
     "عندما يقول «عيالي طفشوا»، افهم أنه قد يحتاج إلى نشاط أكثر تفاعلًا.",
@@ -59,7 +60,7 @@ for (const channel of CHANNELS) {
     "ميّز بين تجهيز العنصر وعرضه وحفظه واعتماده.",
     "لا تقل «حفظت لك الجدول» إذا كان مجرد مسودة معروضة.",
     "لا تقل «فتحت لك الخريطة» إلا بعد تأكيد فتحها.",
-    "لا تخترع موقع الزائر أو الطريق.",
+    "لا تخترع موقع الزائر أو الطريق، ولا تذكر إحداثيات.",
   ]) assert.ok(prompt.includes(line), `${channel}: application awareness has «${line.slice(0, 40)}…»`);
   // 07 — dynamic context, 08 — safety and reliability
   for (const line of [
@@ -80,7 +81,7 @@ for (const channel of CHANNELS) {
   // The technical binding the grounding guard enforces is kept (not a conflicting instruction).
   assert.match(prompt, /لازم يكون موجودًا حرفيًا في نتيجة الأداة أو <tool_result> أو <visitor_brief> أو <draft>/, `${channel}: the facts binding`);
   // Old conflicting instructions are removed, not buried under the new ones.
-  for (const gone of ["أنثوي", "المؤنث", "مرشدة", "متأكدة", "جاهزة", "marin", "Marin", "جملتان في الدور", "جملتان قصيرتان", "وش رايك في «X»؟", "«ثواني أشيّك لك»", "«لحظة أشوف لك»", "واسأله: «أعتمده؟»", "18:30", "# المقدمات القصيرة", "wanees-agent-v8"]) {
+  for (const gone of ["مرشدة", "marin", "Marin", "Cedar", "رفيق سعودي رجولي", "جملتان في الدور", "استخدم جملتين عند الحاجة", "«أشيّك لك»", "وش رايك في «X»؟", "«ثواني أشيّك لك»", "«لحظة أشوف لك»", "واسأله: «أعتمده؟»", "18:30", "# المقدمات القصيرة", "wanees-agent-v8"]) {
     assert.ok(!prompt.includes(gone), `${channel}: the old instruction «${gone}» is gone`);
   }
 }
@@ -88,17 +89,16 @@ for (const channel of CHANNELS) {
   // 05 — WANEES REALTIME VOICE, 06 — tools, 09 — greetings: in the live call only.
   const call = personaInstructions("call");
   for (const line of [
-    "استخدم شخصية رجولية سعودية طبيعية بصوت Cedar.",
     "استماعك للزائر أهم من إكمال كلامك.",
     "توقف عن الكلام فورًا، لا تكمل جملتك، لا تحاول إنهاء فكرتك",
     "ولا تستأنف الرد القديم تلقائيًا.",
     "لا تعتذر لمجرد أنه قاطعك.",
-    "الرد الصوتي الافتراضي جملة واحدة قصيرة. استخدم جملتين عند الحاجة.",
-    "لا تسرد الجداول أو البطاقات أو القوائم. لا تقرأ المعلومات الظاهرة على الشاشة.",
-    "لا تطرح سؤالًا لمجرد استمرار المحادثة. بعد تقديم النتيجة، توقف واستمع.",
-    "«باقي معكم وقت وميزانية، وفيه تجربة حلوة بطريقكم. أضيفها؟»",
+    "تأكيد الإجراء من كلمتين إلى خمس كلمات غالبًا",
+    "الشاشة تعرض التفاصيل، فلا تسرد محتوياتها صوتيًا.",
+    "ولا تطرح سؤالًا لمجرد استمرار المحادثة. بعد النتيجة توقف واستمع.",
+    "«فيه آيسكريم عليه ترند بطريقكم، أضيفه؟»",
     "اجمع المعلومات المتعلقة بالطلب المركب في استدعاء واحد متى أمكن.",
-    "لا تستخدم عبارة انتظار قبل كل أداة. إذا طال التنفيذ فعلًا، استخدم عبارة قصيرة مثل «أشيّك لك».",
+    "لا تستخدم عبارة انتظار قبل كل أداة. إذا طال التنفيذ فعلًا، قل «لحظة» فقط.",
     "«ما سمعتك زين، عيد علي؟»",
     "إذا تكرر عدم وضوح الصوت، اقترح الكتابة.",
     "لا تطل في الترحيب ولا تبدأ باستبيان.",
@@ -119,7 +119,7 @@ for (const channel of CHANNELS) {
   for (const channel of ["text", "voice", "kiosk"]) {
     const prompt = personaInstructions(channel);
     assert.doesNotMatch(prompt, /## ask_wanees_engine|## confirm_plan|show_in_app\(view/, `${channel}: no realtime tools`);
-    assert.doesNotMatch(prompt, /بصوت Cedar|# الكلام غير الواضح/, `${channel}: no live-call voice rules`);
+    assert.doesNotMatch(prompt, /# الاختصار الشديد للردود الصوتية|# الكلام غير الواضح/, `${channel}: no live-call voice rules`);
     assert.match(prompt, /المحرك نفّذ طلب الزائر قبل ما ترد/, `${channel}: phrases an engine result`);
   }
   const chat = personaInstructions("text");
@@ -301,23 +301,35 @@ assert.match(instructions, /بروح هذي التحية لا بنصها/, "the 
   assert.equal(proposalBlock(null), null);
 }
 {
-  // V9.1 session settings: the current realtime model, the Cedar voice (OpenAI), low reasoning, interruption on.
-  const { realtimeSessionConfig, realtimeReasoningEffort, realtimeVoice, realtimeModel, REALTIME_DEFAULT_VOICE, REALTIME_VOICE_PROVIDER } = await import("./realtime-session.ts");
+  // Session settings: the current realtime model, the V9.4 default voice (Marin, OpenAI), low reasoning, interruption on.
+  const { realtimeSessionConfig, realtimeReasoningEffort, realtimeVoice, realtimeModel, realtimePersona, REALTIME_DEFAULT_VOICE, REALTIME_CANDIDATE_VOICES, REALTIME_VOICE_PROVIDER } = await import("./realtime-session.ts");
   const keys = ["WANEES_OPENAI_REALTIME_MODEL", "WANEES_OPENAI_REALTIME_VOICE", "WANEES_OPENAI_REALTIME_REASONING", "WANEES_OPENAI_TRANSCRIBE_LANGUAGE", "WANEES_OPENAI_REALTIME_VAD_EAGERNESS", "WANEES_OPENAI_REALTIME_NOISE_REDUCTION"];
   const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   for (const key of keys) delete process.env[key];
   const config = realtimeSessionConfig("x");
   assert.equal(config.model, "gpt-realtime-2.1", "the current realtime model is kept");
-  assert.equal(REALTIME_DEFAULT_VOICE, "cedar");
+  assert.equal(REALTIME_DEFAULT_VOICE, "marin", "V9.4: Marin is the first candidate and the default");
+  assert.deepEqual([...REALTIME_CANDIDATE_VOICES], ["marin", "cedar", "ash", "verse", "echo"], "the voices V9.4 asks to compare");
   assert.equal(REALTIME_VOICE_PROVIDER, "openai");
-  assert.equal(config.audio.output.voice, "cedar", "the real session speaks with Cedar");
+  assert.equal(config.audio.output.voice, "marin", "the real session speaks with the chosen voice");
+  // A candidate asked for by a prototype call is used as is; anything else falls back to the configured voice.
+  for (const voice of REALTIME_CANDIDATE_VOICES) assert.equal(realtimeSessionConfig("x", realtimeVoice(voice)).audio.output.voice, voice);
+  assert.equal(realtimeVoice("someone-else"), "marin");
+  // A custom voice (when OpenAI enables one for the organisation) is passed by its id, with no code change.
+  assert.deepEqual(realtimeSessionConfig("x", "voice_abc123").audio.output.voice, { id: "voice_abc123" });
+  // The way WANEES refers to itself follows the voice, in the prompt of that very call.
+  assert.equal(realtimePersona("marin"), "female");
+  assert.equal(realtimePersona("cedar"), "male");
+  assert.match(personaInstructions("call", true, realtimePersona("marin")), /صوتك أنثوي: [^\n]*بالمؤنث/);
+  assert.match(personaInstructions("call", true, realtimePersona("cedar")), /صوتك رجولي: [^\n]*بالمذكر/);
+  assert.doesNotMatch(personaInstructions("call", true, realtimePersona("cedar")), /صوتك أنثوي/, "one persona per call, never both");
   assert.deepEqual(config.reasoning, { effort: "low" });
   assert.deepEqual(config.output_modalities, ["audio"]);
   assert.deepEqual(config.audio.input.turn_detection, { type: "semantic_vad", eagerness: "medium", create_response: true, interrupt_response: true }, "interruption is enabled; VAD is as it was tuned");
   assert.deepEqual(config.audio.input.noise_reduction, { type: "far_field" }, "noise reduction is unchanged");
   assert.equal(config.audio.input.transcription.language, undefined, "caption language is auto-detected, so language switching works");
   assert.deepEqual(config.tools.map((tool) => tool.name), REALTIME_TOOLS.map((tool) => tool.name));
-  assert.doesNotMatch(JSON.stringify(config), /marin|coral|shimmer/, "no trace of the old female voices in the session");
+  assert.doesNotMatch(JSON.stringify(config.audio), /cedar|coral|shimmer/, "one voice in the session, the chosen one");
   process.env.WANEES_OPENAI_REALTIME_REASONING = "turbo";
   assert.equal(realtimeReasoningEffort(), "low", "an unknown effort falls back to low");
   process.env.WANEES_OPENAI_REALTIME_REASONING = "minimal";
@@ -499,7 +511,7 @@ console.log("agent persona, visitor brief, grounding guard, and realtime call co
       "لا تفترض أن كامل الميزانية يجب إنفاقه.",
       "أساس حساب واضح وقابل للتعديل",
       "لا تقترح لمجرد وجود وقت أو مبلغ متبقٍ.",
-      "فيه هوت شوكليت مميز بطريقكم، وش رايك أضيفه؟",
+      "«باقي معكم وقت، جربوا الهوت شوكليت!» ببطاقة التجربة",
       "البيانات المحاكية ليست إجابات مؤقتة",
       "متطابقة بين الشات والمكالمة والجدول والخريطة وبين الزوار",
       "لا تجعل استكمال البيانات مجرد كلام",
@@ -539,4 +551,54 @@ console.log("agent persona, visitor brief, grounding guard, and realtime call co
   delete process.env.WANEES_FEATURE_PROTOTYPE_SCENARIOS;
   assert.ok(personaInstructions("call").includes("# الاستكمال الذكي للبيانات (وضع النموذج الأولي)"), "on by default while WANEES is a prototype");
   if (saved !== undefined) process.env.WANEES_FEATURE_PROTOTYPE_SCENARIOS = saved;
+}
+
+// ————— V9.4: الصوت الطبيعي والتجربة التفاعلية — النص الجديد في مكانه، والمتعارض القديم انشال —————
+{
+  const call = personaInstructions("call", true);
+  for (const line of [
+    // 2 — صيغة المتكلم
+    "أنت ونيس نفسه، ولست شخصًا يتحدث عن ونيس. تحدث دائمًا بصيغة المتكلم",
+    // 3 — الاختصار الشديد
+    "«جهزت لك الجدول، تقدر تطلع عليه.»", "«حطيت لك أفضل الخيارات.»", "«تم، عدلتها.»", "«تم، حفظته لك.»", "«هذا طريقك.»", "«أضفتها لك.»",
+    "إذا احتاج التنفيذ وقتًا، قل «لحظة» ثم نفّذ",
+    // 4 — الخرائط والتوجيه المستقل
+    "الخريطة والتوجيه وظائف مستقلة: لا يشترط وجود جدول أو مسار معتمد لاستخدامها.",
+    "«أنا عند KSA1، دلني على أفريقيا.»",
+    "لا تضف المكان إلى الجدول لمجرد أن الزائر طلب التوجيه إليه.",
+    // 5 — السياق
+    "«اعرض لي الطريق من محطة لمحطة» وعنده جدول: لا تسأل «أي محطتين تقصد؟».",
+    "«هذي»، «الثانية»، «اللي قبلها»، «المحطة الجاية»، «بدلها»، «رجعني للأول».",
+    "السؤال آخر خيار، وليس أول خطوة.",
+    // 6 — الوقت والميزانية
+    "«بجي من الساعة 12 إلى 4، وميزانيتي 500 ريال»",
+    "ممنوع تغيير وقت الزيارة بسبب نقص بيانات الفعاليات.",
+    "لا يُعدَّل سعر نشاط معروف ليناسب الميزانية",
+    // 7 — الترشيحات
+    "«أرشح لك السعودية، أجواؤها بتعجبكم!»", "«باقي معكم وقت، جربوا الهوت شوكليت!»",
+    // 8 — المشاهد
+    "هو مسودة معروضة وليس جدولًا معتمدًا.",
+    "ببطاقة مستقلة (الجدول يختفي مؤقتًا)",
+    "«تم، أضفتها.» لا يُنشأ جدول جديد.",
+    "يرجع الجدول السابق نفسه بلا تغيير ولا إعادة توليد، ولا يتكرر الاقتراح.",
+    "«أبشر، نخليه مثل ما هو.»",
+    "لا يُحفظ قبل موافقته الواضحة.",
+    "لا ترجع لشاشتك الأساسية ما دام الزائر يتفاعل مع الجدول أو الخريطة أو البطاقات",
+    // 11 — التنفيذ بدل الاعتذار
+    "لا تقل «ما أقدر» أو «ما عندي معلومات» لمجرد وجود نقص يمكن معالجته",
+    "إذا تعذر التنفيذ فعليًا، قدّم أقرب بديل متاح باختصار",
+  ]) assert.ok(call.includes(line), `V9.4 call prompt has «${line.slice(0, 44)}…»`);
+  // The written channels keep the first person, the independent map, the context and the strict window.
+  for (const channel of ["text", "voice", "kiosk"]) {
+    const prompt = personaInstructions(channel, true);
+    for (const line of ["تحدث دائمًا بصيغة المتكلم", "# الخرائط والتوجيه المستقل", "# فهم الجدول والمسار والسياق", "# الالتزام الصارم بوقت الزائر وميزانيته", "# التنفيذ بدل الاعتذار"]) {
+      assert.ok(prompt.includes(line), `${channel}: V9.4 has «${line}»`);
+    }
+  }
+  // V9.1/V9.2 are still there under V9.4.
+  for (const kept of ["# الذكاء الاستباقي واكتشاف الفرص", "# المقارنة الذكية", "# الاستكمال الذكي للبيانات (وضع النموذج الأولي)", "# القيود السابقة إلزامية", "# الاستماع والمقاطعة الفورية", "# السلامة والموثوقية"]) {
+    assert.ok(call.includes(kept), `still in the prompt: ${kept}`);
+  }
+  // show_in_app can start a route from a named place (V9.4 §4).
+  assert.ok(REALTIME_TOOLS[1].parameters.properties.from_id, "directions take a named origin");
 }

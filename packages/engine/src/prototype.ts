@@ -9,7 +9,7 @@
 // What is never generated: anything about the visitor, age limits, safety conditions, accessibility,
 // emergency information, bookings or payments. Organizer data always wins and is never overwritten.
 // With WANEES_FEATURE_PROTOTYPE_SCENARIOS off, none of this is read (db-catalog.ts).
-import type { Offering } from "./types.ts";
+import type { Catalog, Offering } from "./types.ts";
 
 export const PROTOTYPE_FLAG = "WANEES_FEATURE_PROTOTYPE_SCENARIOS";
 export const PROTOTYPE_GENERATOR = "scenario-v1";
@@ -293,4 +293,36 @@ export function planScenarioCompletion(zones: ScenarioZone[], activities: Scenar
     });
   }
   return { completions, generated };
+}
+
+const asMinutes = (value: number) => (value < 100 ? value * 60 : value);
+
+/**
+ * V9.4 — the visitor's hours are binding. When a visit is said for before the event opens («من 12 إلى 4»
+ * at an evening event), prototype mode does not move the visitor: it completes the schedule instead, by
+ * placing the event's own day (opening hours, continuous activities, show times, the crowd curve) at
+ * the hour the visitor arrives. Deterministic: the same arrival minute always gives the same schedule,
+ * so chat, call, plan and map agree. Prices, durations and ages are untouched. Off outside prototype mode.
+ */
+export function scheduleForVisit(catalog: Catalog, startMinute: number | null | undefined, enabled = prototypeScenariosEnabled()): Catalog {
+  const open = asMinutes(catalog.site.opening.from);
+  if (!enabled || startMinute == null || !Number.isFinite(startMinute) || startMinute >= open) return catalog;
+  const delta = Math.round(startMinute) - open;
+  const close = asMinutes(catalog.site.opening.to);
+  const hours = Math.round(delta / 60);
+  return {
+    ...catalog,
+    site: {
+      ...catalog.site,
+      opening: { from: open + delta, to: close + delta },
+      base_crowd_curve: Object.fromEntries(Object.entries(catalog.site.base_crowd_curve).map(([hour, level]) => [String(Number(hour) + hours), level])),
+    },
+    activities: catalog.activities.map((activity) => ({
+      ...activity,
+      schedule: activity.schedule.type === "slots"
+        ? { type: "slots" as const, slots: activity.schedule.slots.map((slot) => slot + delta) }
+        : { type: "continuous" as const, from: activity.schedule.from + delta, to: activity.schedule.to + delta },
+      simulated: { ...(activity.simulated ?? {}), schedule: true },
+    })),
+  };
 }

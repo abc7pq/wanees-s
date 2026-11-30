@@ -6,7 +6,8 @@ import { constraintsBlock, feedbackBlock, opportunitiesBlock, planBlock, proposa
 import { findOpportunities } from "@/lib/opportunities";
 import { loadVisitorAgentState } from "@/lib/agent-state";
 import { contextExpiresAt, mergeAssistantContext, readAssistantContext } from "@/lib/assistant-context";
-import { buildCallInstructions, callGreeting, createRealtimeClientSecret, realtimeAvailable, type RecentTurn } from "@/lib/realtime-session";
+import { buildCallInstructions, callGreeting, createRealtimeClientSecret, realtimeAvailable, realtimePersona, realtimeVoice, type RecentTurn } from "@/lib/realtime-session";
+import { prototypeScenariosEnabled } from "@/lib/prototype-mode";
 import { getVisitorToken, resolveVisitorSession } from "@/lib/visitor-auth";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { visitorVisitCount } from "@/lib/visitor-store";
@@ -135,6 +136,10 @@ export async function POST(request: Request, context: Context) {
     returning: visitCount > 1,
     resume: callCount > 1,
   });
+  // V9.4: the voice of this call (a candidate asked for in prototype mode, else the configured one), and
+  // the self-reference that goes with it.
+  const voice = realtimeVoice(prototypeScenariosEnabled() ? parsed.data.voice : null);
+  const persona = realtimePersona(voice);
   const secret = await createRealtimeClientSecret(buildCallInstructions({
     visitorBrief: visitorBlock({ site, profile, walkingTolerance: session.preferences?.walkingTolerance, childAges: session.preferences?.childAges, visitCount, visitedKeys: earlierVisits, callCount }),
     visitorPosition: position,
@@ -152,7 +157,7 @@ export async function POST(request: Request, context: Context) {
     activeProposal: proposalBlock(proposal),
     replyLanguage: session.preferences?.replyLanguage ?? "ar",
     greeting,
-  }));
+  }, persona), voice);
   if (!secret) return noStore(jsonError(request, "VOICE_UNAVAILABLE", "تعذر بدء المكالمة الحية الآن.", 503));
 
   await prisma.visitorSession.update({
@@ -165,5 +170,7 @@ export async function POST(request: Request, context: Context) {
     model: secret.model,
     greeting,
     callCount,
+    voice,
+    persona,
   }, { persistence: "none", retention: "no_audio_or_transcript_stored_by_wanees" }));
 }

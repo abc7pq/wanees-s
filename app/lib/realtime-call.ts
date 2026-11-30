@@ -12,7 +12,7 @@ export type ToolCallInfo = { isStale: () => boolean };
 export type RealtimeToolHandlers = {
   ask_wanees_engine: (args: { request: string; itemId?: string }, info: ToolCallInfo) => Promise<unknown>;
   /** V9.1: shows the map, the route, the plan or an item inside the call; resolves once it is on the screen. */
-  show_in_app?: (args: { view: AppView; itemId?: string }, info: ToolCallInfo) => Promise<unknown>;
+  show_in_app?: (args: { view: AppView; itemId?: string; /** V9.4: where a route starts when the visitor named it. */ fromId?: string }, info: ToolCallInfo) => Promise<unknown>;
   respond_to_proposal: (args: { decision: "accept" | "keep_current" }) => Promise<unknown>;
   /** الزائر وافق على الخطة المعروضة: يتحقق التطبيق من حفظها ثم يعرض التأكيد. */
   confirm_plan?: () => Promise<unknown>;
@@ -148,7 +148,8 @@ export function createRealtimeController(options: RealtimeControllerOptions) {
         const view = APP_VIEWS.find((name) => name === args.view);
         if (!view) return { shown: false, error: "unknown_view" };
         if (!options.tools.show_in_app) return { shown: false, error: "unavailable" };
-        return await options.tools.show_in_app({ view, ...(itemId ? { itemId } : {}) }, info);
+        const fromId = typeof args.from_id === "string" && args.from_id.trim() ? args.from_id.trim().slice(0, 120) : undefined;
+        return await options.tools.show_in_app({ view, ...(itemId ? { itemId } : {}), ...(fromId ? { fromId } : {}) }, info);
       }
       if (call.name === "respond_to_proposal") {
         const decision = args.decision === "accept" ? "accept" : args.decision === "keep_current" ? "keep_current" : null;

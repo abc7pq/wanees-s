@@ -2,7 +2,7 @@
 // المفتاح الدائم يبقى في الخادم؛ المتصفح يستلم مفتاحًا مؤقتًا قصير العمر فقط.
 // النموذج الصوتي لا يملك حقائق الفعالية: كل حقيقة أو تعديل يمر عبر أداة ask_wanees_engine
 // التي تستدعي نفس المحرك الحتمي لنقطة /assistant، وما يُعرض للزائر يمر عبر show_in_app (V9.1).
-import { personaInstructions } from "./agent-persona.ts";
+import { personaInstructions, voicePersona, type VoicePersona } from "./agent-persona.ts";
 import { FEATURE_FLAGS, isFeatureEnabled } from "./feature-flags.ts";
 
 export const REALTIME_TOOLS = [
@@ -23,7 +23,7 @@ export const REALTIME_TOOLS = [
   {
     type: "function",
     name: "show_in_app",
-    description: "يعرض للزائر داخل المكالمة ما يطلب يشوفه بدل ما توصفه بصوتك. map: خريطة الفعالية. directions: التوجيه التفاعلي من مكانه إلى وجهة (بدون item_id = محطته الجاية). plan: جدوله الحالي. plan_page: صفحة «مساري» والمكالمة شغالة. item: بطاقة تفاصيل عنصر. back: العرض السابق. ترجع shown: true بعد ما يظهر فعلًا، أو shown: false مع السبب.",
+    description: "يعرض للزائر داخل المكالمة ما يطلب يشوفه بدل ما توصفه بصوتك. يشتغل بدون أي جدول ولا يضيف شيئًا للجدول. map: خريطة الفعالية. directions: التوجيه التفاعلي إلى وجهة (item_id)، من مكانه أو من نقطة سماها (from_id)؛ بدون item_id = محطته الجاية. plan: جدوله الحالي. plan_page: صفحة «مساري» والمكالمة شغالة. item: بطاقة تفاصيل عنصر. back: العرض السابق. ترجع shown: true بعد ما يظهر فعلًا، أو shown: false مع السبب.",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -31,6 +31,7 @@ export const REALTIME_TOOLS = [
       properties: {
         view: { type: "string", enum: ["map", "directions", "plan", "plan_page", "item", "back"] },
         item_id: { type: "string", description: "معرّف العنصر من حالة الشاشة أو من نتيجة أداة، أو اسمه كما في البيانات. مطلوب مع item، واختياري مع directions و map." },
+        from_id: { type: "string", description: "مع directions فقط: نقطة البداية اللي سماها الزائر (بوابة، منطقة، فعالية) بمعرّفها أو اسمها كما في البيانات. اتركه إذا ما سمى بداية." },
       },
     },
   },
@@ -85,8 +86,13 @@ export const REALTIME_TOOLS = [
 ] as const;
 
 export const REALTIME_DEFAULT_MODEL = "gpt-realtime-2.1";
-/** V9.1: WANEES speaks with OpenAI's `cedar`, a natural male voice. */
-export const REALTIME_DEFAULT_VOICE = "cedar";
+/**
+ * V9.4: the voice is chosen for how naturally it speaks Saudi Arabic, male or female. `marin` is the first
+ * candidate and the default until a listening test on real calls decides otherwise (docs/WANEES_V9_4.md).
+ */
+export const REALTIME_DEFAULT_VOICE = "marin";
+/** The OpenAI voices compared for the Saudi dialect (V9.4 §1). A prototype call may ask for one of them. */
+export const REALTIME_CANDIDATE_VOICES = ["marin", "cedar", "ash", "verse", "echo"] as const;
 export const REALTIME_VOICE_PROVIDER = "openai";
 export const REALTIME_DEFAULT_REASONING = "low";
 export const REALTIME_DEFAULT_TRANSCRIBE_MODEL = "gpt-4o-mini-transcribe";
@@ -103,12 +109,21 @@ export function realtimeModel() {
 }
 
 /**
- * The spoken voice (V9.1): `cedar`, with the male Saudi persona of the prompts. WANEES_OPENAI_REALTIME_VOICE
- * can point at another OpenAI realtime voice for a listening test (docs/VOICE_EVALUATION.md); the persona
- * stays male whatever the voice.
+ * The spoken voice. WANEES_OPENAI_REALTIME_VOICE sets it: one of OpenAI's realtime voices, or the id of a
+ * custom voice («voice_…», for organizations OpenAI has enabled custom voices for). In prototype mode one
+ * call may ask for another candidate, so the voices can be compared in real calls. The persona's
+ * self-reference follows the voice (agent-persona.ts `voicePersona`, or WANEES_VOICE_PERSONA for a custom voice).
  */
-export function realtimeVoice() {
+export function realtimeVoice(requested?: string | null) {
+  const asked = requested?.trim().toLowerCase();
+  if (asked && (REALTIME_CANDIDATE_VOICES as readonly string[]).includes(asked)) return asked;
   return process.env.WANEES_OPENAI_REALTIME_VOICE?.trim() || REALTIME_DEFAULT_VOICE;
+}
+
+/** male or female self-reference, unified with the voice that speaks. */
+export function realtimePersona(voice: string): VoicePersona {
+  const forced = process.env.WANEES_VOICE_PERSONA?.trim().toLowerCase();
+  return forced === "female" || forced === "male" ? forced : voicePersona(voice);
 }
 
 /** `low` to start with, for response speed; facts and planning come from the engine, not from model effort. */
@@ -177,10 +192,10 @@ function block(tag: string, body: string | null | undefined) {
   return value ? `<${tag}>\n${value}\n</${tag}>` : "";
 }
 
-export function buildCallInstructions(input: CallContext) {
+export function buildCallInstructions(input: CallContext, persona: VoicePersona = realtimePersona(realtimeVoice())) {
   const turns = (input.recentTurns ?? []).filter((turn) => turn.text.trim()).slice(-12);
   return [
-    personaInstructions("call"),
+    personaInstructions("call", undefined, persona),
     "",
     "<channel>مكالمة صوتية حية</channel>",
     `<reply_language>${input.replyLanguage?.trim() || "ar"}</reply_language>`,
@@ -228,7 +243,7 @@ export function callGreeting(input: CallGreetingInput) {
 export type RealtimeSecret = { clientSecret: string; expiresAt: number; model: string };
 
 /** The exact session the browser will run; exported so tests can check it without a network. */
-export function realtimeSessionConfig(instructions: string) {
+export function realtimeSessionConfig(instructions: string, voice = realtimeVoice()) {
   return {
     type: "realtime",
     model: realtimeModel(),
@@ -244,7 +259,8 @@ export function realtimeSessionConfig(instructions: string) {
         turn_detection: realtimeTurnDetection(),
         noise_reduction: realtimeNoiseReduction(),
       },
-      output: { voice: realtimeVoice() },
+      // A named voice is a string; a custom voice is passed by its id.
+      output: { voice: voice.startsWith("voice_") ? { id: voice } : voice },
     },
     tools: REALTIME_TOOLS,
     tool_choice: "auto",
@@ -252,10 +268,10 @@ export function realtimeSessionConfig(instructions: string) {
   };
 }
 
-export async function createRealtimeClientSecret(instructions: string): Promise<RealtimeSecret | null> {
+export async function createRealtimeClientSecret(instructions: string, voice = realtimeVoice()): Promise<RealtimeSecret | null> {
   const key = process.env.OPENAI_API_KEY?.trim();
   if (!key || !realtimeAvailable()) return null;
-  const session = realtimeSessionConfig(instructions);
+  const session = realtimeSessionConfig(instructions, voice);
   try {
     const response = await fetch("https://api.openai.com/v1/realtime/client_secrets", {
       method: "POST",

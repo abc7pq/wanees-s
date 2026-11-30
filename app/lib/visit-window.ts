@@ -79,7 +79,8 @@ export type ResolvedWindow = {
   endMinute: number;
   durationMin: number;
   /** inside: as said. clipped: cut to the opening hours. outside: the said hours are closed, so the same length is planned from opening. */
-  fit: "inside" | "clipped" | "outside";
+  /** simulated (V9.4, prototype mode): the said hours are kept exactly, and the schedule is completed around them. */
+  fit: "inside" | "clipped" | "outside" | "simulated";
   saidMinutes: number;
 };
 
@@ -87,7 +88,7 @@ export type ResolvedWindow = {
  * Places the said window on the event day. With no «ص/م» said, the reading that overlaps the opening
  * hours most wins (an evening event reads «من 6 إلى 10» as 6 pm to 10 pm).
  */
-export function resolveSaidWindow(window: SaidWindow, opening: { from: number; to: number }, nowMinute: number): ResolvedWindow {
+export function resolveSaidWindow(window: SaidWindow, opening: { from: number; to: number }, nowMinute: number, honorSaid = false): ResolvedWindow {
   const open = opening.from;
   const close = opening.to > opening.from ? opening.to : opening.to + 1440;
   const toPeriod = window.toPeriod;
@@ -103,6 +104,12 @@ export function resolveSaidWindow(window: SaidWindow, opening: { from: number; t
   }
   const said = best ?? { from: open, to: Math.min(close, open + 180), overlap: 0 };
   const saidMinutes = Math.max(30, Math.min(720, said.to - said.from));
+  // V9.4: the visitor's hours are a constraint, not a suggestion. In prototype mode a visit said for
+  // before the opening is planned in exactly those hours (the scenario's schedule is completed to fit,
+  // packages/engine/src/prototype.ts); the visitor's time is never moved to suit the data.
+  if (honorSaid && (said.overlap < 30 || said.from < open)) {
+    return { startMinute: said.from, endMinute: said.from + saidMinutes, durationMin: saidMinutes, fit: "simulated", saidMinutes };
+  }
   if (said.overlap >= 30) {
     const startMinute = Math.max(said.from, open, Math.min(nowMinute, close));
     const endMinute = Math.min(said.to, close);
@@ -118,7 +125,7 @@ export function resolveSaidWindow(window: SaidWindow, opening: { from: number; t
 
 /** One honest sentence when the plan is not at the hours the visitor said. Empty when it is. */
 export function windowNote(resolved: ResolvedWindow, opening: { from: number; to: number }, language: "ar" | "en" = "ar") {
-  if (resolved.fit === "inside") return "";
+  if (resolved.fit === "inside" || resolved.fit === "simulated") return "";
   const open = clock12(opening.from, language);
   const close = clock12(opening.to % 1440, language);
   const start = clock12(resolved.startMinute, language);

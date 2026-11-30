@@ -74,6 +74,8 @@ export const assistantCallRequestSchema = z.object({
   // V9.1: what the visitor's screen shows when the call starts (the client's own short description;
   // treated as data, never as instructions).
   screen: text(600).optional(),
+  // V9.4: a candidate voice to compare in this one call (prototype mode only; ignored otherwise).
+  voice: z.enum(["marin", "cedar", "ash", "verse", "echo"]).optional(),
 }).strict();
 
 /** A proactive suggestion the visitor answered (V9.1): «لا شكرًا» is remembered so it is not offered again. */

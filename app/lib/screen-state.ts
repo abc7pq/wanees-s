@@ -12,7 +12,9 @@ export type ScreenItem = { id: string; name: string; note?: string };
 export type PlanState = "none" | "awaiting_approval" | "approved";
 
 export type ScreenDescriptor = {
-  view: "base" | "planning" | "cards" | "compare" | "plan" | "saved" | "map" | "directions" | "proposal";
+  view: "base" | "planning" | "cards" | "compare" | "plan" | "offer" | "saved" | "map" | "directions" | "proposal";
+  /** V9.4: the draft at a glance (stops, hours, cost, what is left of the budget), as the plan view shows it. */
+  summary?: string | null;
   /** The items on the screen, in the order the visitor sees them (the first is the rightmost in Arabic). */
   items?: ScreenItem[];
   selectedId?: string | null;
@@ -31,6 +33,7 @@ const VIEW_TITLES: Record<ScreenDescriptor["view"], string> = {
   cards: "بطاقات ترشيح",
   compare: "بطاقتان جنب بعض للمقارنة",
   plan: "الجدول (مكوّن الجدول)",
+  offer: "بطاقة اقتراح واحدة مستقلة بزرّي «أضفه» و«لا شكرًا»، والجدول مخفي مؤقتًا ويرجع بعد رد الزائر",
   saved: "تأكيد حفظ الخطة مع زر «عرض جدولي»",
   map: "خريطة الفعالية",
   directions: "الخريطة والتوجيه التفاعلي",
@@ -66,6 +69,7 @@ export function describeScreen(screen: ScreenDescriptor) {
     const p = screen.proposal;
     lines.push(`اقتراح مفتوح [${p.id}] ينتظر قرار الزائر${p.added.length ? `؛ يضيف ${quote(p.added)}` : ""}${p.removed.length ? `؛ يشيل ${quote(p.removed)}` : ""}${p.moved.length ? `؛ يغيّر وقت ${quote(p.moved)}` : ""}.`);
   }
+  if (screen.summary && screen.view === "plan") lines.push(`ملخص الجدول الظاهر: ${screen.summary}.`);
   if (screen.opportunity) lines.push(`فرصة مقترحة ظاهرة ببطاقتها وزر الإضافة: [${screen.opportunity.id}] «${screen.opportunity.name}»${screen.opportunity.note ? ` — ${screen.opportunity.note}` : ""}.`);
   const plan = screen.plan;
   lines.push(plan.state === "none"

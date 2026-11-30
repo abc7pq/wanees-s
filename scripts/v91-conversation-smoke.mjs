@@ -84,7 +84,11 @@ let declinedId = null;
   assert.ok(reply.itinerary?.stops.length >= 2, "a plan is built from what was said, without asking for the rest");
   const stops = reply.itinerary.stops;
   assert.ok(stops.at(-1).end - stops[0].start <= 240, "the plan keeps the four hours the visitor said");
-  assert.match(reply.message, /الفعالية تفتح [\d:]+ [صم] وتقفل/, "the venue is closed from 12 to 4: said plainly, with the hours it was planned for");
+  // V9.4 (prototype mode): the visitor's own hours are kept and the schedule is completed around them, so
+  // nothing is said about moving the visit. Outside prototype mode the published hours stay the truth, and
+  // the reply says plainly which hours it planned for (scripts/v94-experience-smoke.mjs checks both servers).
+  if (stops[0].start >= 12 * 60 && stops.at(-1).end <= 16 * 60) assert.doesNotMatch(reply.message, /الفعالية تفتح/, "the plan is in the hours the visitor said: no note about other hours");
+  else assert.match(reply.message, /الفعالية تفتح [\d:]+ [صم] وتقفل/, "the venue is closed from 12 to 4: said plainly, with the hours it was planned for");
   const perPerson = stops.reduce((sum, stop) => sum + stop.price, 0);
   assert.ok(reply.resources, "the remaining time and budget come back with the plan itself");
   assert.equal(reply.resources.budgetSar, 500);

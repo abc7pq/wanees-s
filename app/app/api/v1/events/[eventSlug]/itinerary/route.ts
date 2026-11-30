@@ -1,5 +1,6 @@
 import { buildRoute, fmtTime } from "@/engine/route.ts";
 import { Site } from "@/engine/site.ts";
+import { scheduleForVisit } from "@/lib/prototype-mode";
 import { prisma } from "@/lib/db";
 import { loadSessionCatalog } from "@/lib/db-catalog";
 import { itineraryRequestSchema } from "@/lib/api-contracts";
@@ -57,7 +58,7 @@ export async function POST(request: Request, context: Context) {
   const profile = visit.profile;
   const live = await activeLiveEvents(session.eventId, session.catalogVersionId, new Date(), visit.effectiveNowMinute);
   const cancelled = live.events.flatMap((event) => event.type === "cancel" ? [event.activity] : []);
-  const site = new Site(catalogResult.catalog);
+  const site = new Site(scheduleForVisit(catalogResult.catalog, session.preferences?.startMinute));
   site.applyEvents(live.events, visit.effectiveNowMinute);
   // A returning visitor (audit 4.2) does not get last time's activities again, unless nothing else fits.
   const repeats = repeatsToAvoid(session.previouslyVisited, profile.must_include);

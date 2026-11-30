@@ -82,7 +82,7 @@ app's capabilities, the suggestions the engine found, the stop ratings and refus
 names), and what the screen shows. During the call, each tool result and each change the visitor makes on
 the screen sends a short `<screen_state>` text (view name, catalog ids and published names of the items
 shown, route state). None of this contains a name, a phone number, an email or coordinates. The voice is
-OpenAI's `cedar`.
+one of OpenAI's built-in voices (default `marin`; V9.4 lets a prototype call try `cedar`, `ash`, `verse` or `echo`).
 
 `createRealtimeClientSecret` (`app/lib/realtime-session.ts:70`) opens a
 Realtime session with:

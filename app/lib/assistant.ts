@@ -363,6 +363,8 @@ const MOVE_ORDINALS: Array<{ words: RegExp; index: number }> = [
 export function isMoveRequest(text: string) {
   const command = normalizeArabicText(text);
   // «أخّر» is also «آخر»: «آخر شي عندي» alone is not a move.
+  // V9.4: «شيل آخر محطة» / «احذف آخر محطة» name a stop by its place; they remove, they do not postpone.
+  if (/(?:^| )(?:شيل|شيله|شيلها|شل|شله|شلها|احذف|احذفها|الغ|الغي|الغها|بدل|بدلها|غير|غيرها|دلني|ودني|وين) (?:[^،,.]* )?اخر (?:محطه|وحده|نشاط)(?: |$)/.test(command)) return false;
   return MOVE_RELATIVE.test(command) || MOVE_EDGE.test(command) || (MOVE_STEP.test(command) && !/^اخر (?:شي|شيء|محطه)/.test(command));
 }
 
@@ -528,7 +530,8 @@ export function inferIntent(text: string, parsedAction: ChatAction["action"]): A
   if (containsAny(value, ["مشكلة", "شكوى", "موظف", "مساعدة", "ساعدني", "تواصل", "مسؤول", "help"])) return "help";
   if (containsAny(value, ["ليش", "لماذا", "وش السبب", "سبب", "كيف اخترت", "فسر", "اشرح", "why"])) return "explain";
   if (containsAny(value, ["ابني", "ابن", "خطة جديدة", "أبغى مسار", "ابغى مسار", "أبي مسار", "ابي مسار", "build", "plan"])) return "build";
-  if (containsAny(value, ["أضف", "اضف", "ضيف", "ضف", "حطه", "حطها", "للمسار", "add"])) return "add";
+  // Whole words only: «محطة» contains «حطه», and «شيل أول محطة» must never be read as «حطها» (V9.4).
+  if (/(?:^| )[وف]?(?:[اتن]?ضيف|[اتن]?ضف|[اتن]?حط)(?:ه|ها|هم|ي|يه|يها|وا|وه|وها)?(?: |$)/.test(command) || containsAny(value, ["للمسار"]) || /(?:^| )add(?: |$)/.test(command)) return "add";
   if (containsAny(value, ["قصّر", "قصر", "قلل", "shorten"])) return "shorten";
   if (containsAny(value, ["شل", "شيل", "احذف", "ألغ", "الغ", "ما أبي", "ما ابي", "remove"])) return "remove";
   if (containsAny(value, ["بدّل", "بدل", "بديل", "غير", "ما حبيت", "swap"])) return "swap";
@@ -566,6 +569,12 @@ export function findActivityTarget(
   }
 
   const upcoming = itinerary?.stops.filter((stop) => stop.start > nowMin) ?? [];
+  // «شيل أول محطة» / «آخر محطة»: the ordinal said before the noun (V9.4 context references).
+  const leading = normalizeArabicText(text).match(/(?:^| )(اول|ثاني|ثالث|اخر)\s+(?:محطه|نشاط|وحده|واحد)(?: |$)/);
+  if (leading) {
+    const index = leading[1] === "اخر" ? upcoming.length - 1 : ["اول", "ثاني", "ثالث"].indexOf(leading[1]);
+    return upcoming[index]?.act_id ?? null;
+  }
   const ordinal = normalizeArabicText(text).match(/(?:المحطه|النشاط)\s+(الاولي|اول|الاول|الثانيه|الثاني|ثاني|الثالثه|الثالث|ثالث)(?: |$)/);
   if (ordinal) {
     const positions: Record<string, number> = {

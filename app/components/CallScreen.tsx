@@ -21,9 +21,12 @@ export type CallStageView =
   | { kind: "planning"; needs: CallNeed[] }
   | { kind: "cards"; cards: CallCard[]; focus: number }
   | { kind: "compare"; cards: [CallCard, CallCard]; focus: number; /** Why WANEES recommends the marked one; null when it recommends neither. */ reason?: string | null; choose?: boolean }
-  | { kind: "plan"; stops: CallStop[]; focus: number; confirmed: boolean; busy: boolean; /** V9.1: one suggestion WANEES made for this plan, with its reason. */ opportunity?: CallCard | null }
-  /** V9.1 «ورني الخريطة»: the app's own venue map inside the call. */
-  | { kind: "map"; focusName: string | null }
+  /** V9.4: the plan is a draft until the visitor approves it; the summary is the draft at a glance. */
+  | { kind: "plan"; stops: CallStop[]; focus: number; confirmed: boolean; busy: boolean; summary?: { stops: number; hours: string; cost: string; left: string | null } | null }
+  /** V9.4: one suggestion by itself, the draft plan put aside until the visitor says yes or no. */
+  | { kind: "offer"; card: CallCard; highlight: string | null; why: string | null; busy: boolean }
+  /** V9.1 «ورني الخريطة»: the app's own venue map inside the call. V9.4: `tour` = the whole plan drawn in order. */
+  | { kind: "map"; focusName: string | null; tour?: boolean }
   | { kind: "saved" }
   | { kind: "nav"; targetName: string; walkMin: number | null; remainingM: number | null; instruction: string | null; turnIcon: string | null; arrived: boolean; busy: boolean; canSimulate: boolean }
   | { kind: "edit"; stops: CallStop[]; busy: boolean };
@@ -165,7 +168,7 @@ function Facts({ facts }: { facts: CallCard["facts"] }) {
   return <span className="vc-facts">{facts.map((fact) => <span key={fact.icon + fact.text}><CallIcon name={fact.icon} size={15} />{fact.text}</span>)}</span>;
 }
 
-export function CallScreen({ state, mode, working, muted, speakerMuted, said, heard, error, stage, startedAt, map, meters, outputs = [], outputId = "", onOutput, onStart, onEnd, onMute, onSpeaker, onChat, onMinimize, onCard, onStop, onSimulate, onConfirmPlan, onOpenPlan, onProposal, onInterrupt = null, onDismissOpportunity }: {
+export function CallScreen({ state, mode, working, muted, speakerMuted, said, heard, error, stage, startedAt, map, meters, outputs = [], outputId = "", onOutput, onStart, onEnd, onMute, onSpeaker, onChat, onMinimize, onCard, onStop, onSimulate, onConfirmPlan, onOpenPlan, onProposal, onInterrupt = null, onDismissOpportunity, persona = null }: {
   state: VoiceCallState;
   mode: "realtime" | "browser" | null;
   /** The engine is working on a request right now. */
@@ -199,8 +202,10 @@ export function CallScreen({ state, mode, working, muted, speakerMuted, said, he
   onProposal: (decision: "accept" | "keep_current") => void;
   /** V9.1 fallback voice: stop WANEES mid-sentence and listen. Null when the live call handles it by itself. */
   onInterrupt?: (() => void) | null;
-  /** «لا شكرًا» on the suggestion under the plan. */
+  /** «لا شكرًا» on the suggestion card. */
   onDismissOpportunity?: (card: CallCard) => void;
+  /** V9.4: the persona that goes with the chosen voice, once the call knows it; the labels follow it. */
+  persona?: "female" | "male" | null;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [outputMenu, setOutputMenu] = useState(false);
@@ -211,12 +216,12 @@ export function CallScreen({ state, mode, working, muted, speakerMuted, said, he
   const mood: MascotMood = state === "error" ? "confused" : stage.kind === "planning" || working || state === "thinking" ? "wink" : state === "speaking" ? "wave" : "idle";
   const status = state === "error" ? error || "تعذر تشغيل الصوت. تأكد من إذن الميكروفون أو كمّل بالشات."
     : state === "paused" ? "توقفت المكالمة"
-    : !active ? "جاهز نبدأ"
+    : !active ? (persona === "female" ? "جاهزة نبدأ" : "جاهز نبدأ")
     : stage.kind === "planning" ? "أجهّز لكم الخطة المناسبة…"
     : working ? "لحظة…"
     : state === "listening" ? (muted ? "الميكروفون مكتوم" : "أستمع لك…")
     : state === "thinking" ? "أفهم طلبك…"
-    : "ونيس يتكلم";
+    : "أرد عليك…";
   const bubble = said.replace(/[«»]/g, "").trim();
   // The card WANEES is talking about slides to the centre (reference «عرض فعالية أثناء الحديث»).
   const focus = stage.kind === "cards" || stage.kind === "compare" ? stage.focus : -1;
@@ -260,34 +265,45 @@ export function CallScreen({ state, mode, working, muted, speakerMuted, said, he
           </div>
         )}
 
-        {(stage.kind === "plan" || stage.kind === "edit" || stage.kind === "compare") && bubble && <p className="vc-bubble" aria-hidden="true"><span>{bubble}</span></p>}
+        {(stage.kind === "plan" || stage.kind === "edit" || stage.kind === "compare" || stage.kind === "offer") && bubble && <p className="vc-bubble" aria-hidden="true"><span>{bubble}</span></p>}
 
         {stage.kind === "plan" && (
           <div className="vc-panel">
-            <StopList stops={stage.stops} focus={stage.focus} onStop={onStop ?? undefined} />
-            {stage.opportunity && (
-              <div className="vc-opportunity" role="group" aria-label={`اقتراح من ونيس: ${stage.opportunity.name}`}>
-                <ActivityArt kind={stage.opportunity.kind} image={stage.opportunity.image} label={stage.opportunity.name} />
-                <span className="vc-opportunity-text">
-                  <small>اقتراح من ونيس</small>
-                  <b>{stage.opportunity.name}</b>
-                  {stage.opportunity.description && <small className="vc-opportunity-why">{stage.opportunity.description}</small>}
-                  <Facts facts={stage.opportunity.facts} />
-                </span>
-                <span className="vc-opportunity-actions">
-                  <button type="button" className="vc-chip is-primary" onClick={() => onCard(stage.opportunity!)}><CallIcon name="plus" size={15} /> أضفه</button>
-                  {onDismissOpportunity && <button type="button" className="vc-chip" onClick={() => onDismissOpportunity(stage.opportunity!)}>لا شكرًا</button>}
+            {stage.summary && (
+              <div className="vc-plan-head" role="group" aria-label={stage.confirmed ? "ملخص جدولك" : "ملخص مسودة الجدول"}>
+                <span className={`vc-plan-state${stage.confirmed ? " is-saved" : ""}`}>{stage.confirmed ? <><CallIcon name="check" size={13} /> معتمد</> : "مسودة"}</span>
+                <span className="vc-facts">
+                  <span><CallIcon name="plan" size={15} />{stage.summary.stops} محطات</span>
+                  {stage.summary.hours && <span><CallIcon name="time" size={15} />{stage.summary.hours}</span>}
+                  <span><CallIcon name="price" size={15} />{stage.summary.cost}</span>
+                  {stage.summary.left && <span className="vc-left">{stage.summary.left}</span>}
                 </span>
               </div>
             )}
+            <StopList stops={stage.stops} focus={stage.focus} onStop={onStop ?? undefined} />
             {stage.confirmed
               ? <button type="button" className="vc-primary ghost" onClick={onOpenPlan}><CallIcon name="plan" size={20} /> عرض جدولي</button>
               : <button type="button" className="vc-primary" disabled={stage.busy} onClick={onConfirmPlan}><CallIcon name="plan" size={20} /> أضيف الخطة إلى جدولي</button>}
           </div>
         )}
 
+        {stage.kind === "offer" && (
+          <div className="vc-panel vc-offer-panel">
+            <div className="vc-offer" role="group" aria-label={`اقتراح من ونيس: ${stage.card.name}`}>
+              <span className="vc-reco"><CallIcon name="plus" size={13} /> اقتراح لجدولكم</span>
+              <ActivityArt kind={stage.card.kind} image={stage.card.image} label={stage.card.name} />
+              <b>{stage.card.name}</b>
+              {stage.highlight && <small className="vc-offer-highlight">{stage.highlight}</small>}
+              <Facts facts={stage.card.facts} />
+              {stage.why && <p className="vc-reco-why" role="note">{stage.why}</p>}
+            </div>
+            <button type="button" className="vc-primary" disabled={stage.busy} onClick={() => onCard(stage.card)}><CallIcon name="plus" size={20} /> أضفه</button>
+            {onDismissOpportunity && <button type="button" className="vc-link" disabled={stage.busy} onClick={() => onDismissOpportunity(stage.card)}>لا شكرًا</button>}
+          </div>
+        )}
+
         {stage.kind === "map" && (
-          <div className="vc-dest"><b>{stage.focusName ?? "خريطة الفعالية"}</b><small>{stage.focusName ? "على الخريطة" : "محطاتك ظاهرة عليها"}</small></div>
+          <div className="vc-dest"><b>{stage.focusName ?? (stage.tour ? "مسارك على الخريطة" : "خريطة الفعالية")}</b><small>{stage.focusName ? "على الخريطة" : stage.tour ? "مسارك كامل بالترتيب" : "محطاتك ظاهرة عليها"}</small></div>
         )}
 
         {stage.kind === "edit" && (

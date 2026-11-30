@@ -327,6 +327,23 @@ export function opportunityLine(analysis: OpportunityAnalysis) {
   return `${left ? `${left}، و` : ""}فيه ${what} ${reasons} (${costText(analysis.resources, best.groupCostSar)}، ${minutesCount(best.durationMin)}). تبي أضيفه لمسارك؟`;
 }
 
+/**
+ * V9.4 — the suggestion as it is spoken: short, inviting, the strongest reason only. The card shows the
+ * price, the time and the place; the voice does not read them.
+ * «باقي معكم وقت، فيه آيسكريم عليه ترند بطريقكم، أضيفه؟»
+ */
+export function opportunitySay(analysis: OpportunityAnalysis) {
+  const best = analysis.best;
+  if (!best) return "";
+  const lead = analysis.resources.freeMinutes > 0 ? "باقي معكم وقت، " : "";
+  const near = best.extraWalkMin <= 4 ? " بطريقكم" : "";
+  if (best.offering) return `${lead}فيه ${best.offering.name} ${best.trending ? "عليه ترند" : "مميز"}${near}، أضيفه؟`;
+  if (best.kind === "meal") return `${lead}وش رايكم بوقفة أكل في «${best.name}»؟`;
+  if (best.kind === "show") return `${lead}فيه «${best.name}» يبدأ قريب${near}، أضيفه؟`;
+  if (best.kind === "interest") return `${lead}«${best.name}» على ذوقكم${near}، أضيفه؟`;
+  return `${lead}جربوا «${best.name}»${near}! أضيفه؟`;
+}
+
 /** The compact facts the voice or the composer may say; nothing outside them. */
 export function opportunityFacts(analysis: OpportunityAnalysis) {
   const { resources, best } = analysis;

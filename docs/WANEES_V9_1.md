@@ -13,7 +13,7 @@
 | الإعداد | القيمة | أين |
 |---|---|---|
 | نسخة الوكيل | `wanees-agent-v9.1` | `app/lib/agent-persona.ts` |
-| الصوت | `cedar` (OpenAI) | `REALTIME_DEFAULT_VOICE` في `app/lib/realtime-session.ts`، و`.env.example` |
+| الصوت | `cedar` (OpenAI) في V9.1؛ منذ V9.4 الافتراضي `marin` والشخصية تتبع الصوت (`docs/WANEES_V9_4.md`) | `REALTIME_DEFAULT_VOICE` في `app/lib/realtime-session.ts`، و`.env.example` |
 | الشخصية | رجولية سعودية، لهجة بيضاء بنجدية خفيفة | البرومت الأساسي |
 | اللغة | العربية السعودية افتراضيًا، وتبديل تلقائي عند جملة كاملة بلغة ثانية | البرومت + `detectReplyLanguage` + نسخ الكلام بلغة تلقائية |
 | المقاطعة | مفعّلة دائمًا (`interrupt_response: true`) ولا يمكن إطفاؤها بمتغير بيئة | `realtimeTurnDetection()` |

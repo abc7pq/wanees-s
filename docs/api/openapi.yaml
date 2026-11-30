@@ -1297,6 +1297,13 @@ paths:
                   description: |
                     What the visitor's screen shows as the call opens (the client's own short description).
                     It reaches the model as `<screen_state>` data, never as instructions.
+                voice:
+                  type: string
+                  enum: [marin, cedar, ash, verse, echo]
+                  description: |
+                    Wanees V9.4, prototype mode only: one of the candidate voices, for comparing them
+                    on real calls (`/e/{slug}?voice=cedar`). Ignored outside prototype mode; the
+                    configured voice (`WANEES_OPENAI_REALTIME_VOICE`, default `marin`) is used then.
       responses:
         '200':
           description: Ephemeral call credentials (Cache-Control no-store).
@@ -1321,6 +1328,13 @@ paths:
                       callCount:
                         type: integer
                         minimum: 1
+                      voice:
+                        type: string
+                        description: The voice this call speaks with (a named voice, or a custom voice id).
+                      persona:
+                        type: string
+                        enum: [female, male]
+                        description: How WANEES refers to itself in this call; it follows the voice.
                   meta:
                     $ref: '#/components/schemas/Meta'
         '401':
@@ -3023,6 +3037,45 @@ components:
       properties:
         message:
           type: string
+        say:
+          type: string
+          description: >-
+            Wanees V9.4: the short first-person line for a spoken channel (the live call's `draft`, and
+            what the browser voice says). A confirmation is a few words («جهزت لك الجدول، تقدر تطلع
+            عليه.»، «تم، عدلتها.»، «أضفتها لك.»، «أبشر، هذا طريقك.»); it never reads the plan out. `message`
+            stays the written reply.
+        offerSay:
+          type: string
+          nullable: true
+          description: >-
+            Wanees V9.4: the one short line for the suggestion in `opportunity`, said in its own scene
+            after the draft has been shown (the call shows the suggestion card alone, the draft put
+            aside). Null when there is no real opportunity.
+        map:
+          type: object
+          nullable: true
+          description: >-
+            Wanees V9.4: the app's own map to open, with no plan required and nothing added to one.
+            `view` is `map` (optionally focused on `focusId`: an activity, a zone or an entrance) or
+            `tour` (every stop of the visitor's plan, in visiting order; `sources` lists them).
+          required: [view]
+          properties:
+            view:
+              type: string
+              enum: [map, tour]
+            focusId:
+              type: string
+              nullable: true
+        directions:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: >-
+            A walking route by the route graph: `targetId`, `targetName`, `originName`, `totalWalkMin`,
+            `via`, `avoided`, `crowdedOnRoute`, `sameZone`. Wanees V9.4: `originId` is set when the
+            visitor named where they start («أنا عند KSA1، دلني على أفريقيا») or when the route is a leg
+            of their plan («من محطة لمحطة» = the stop under way and the next one); the client then draws
+            the route from that place. Asking for directions never changes the plan.
         ui:
           oneOf:
             - $ref: '#/components/schemas/A2uiMessages'

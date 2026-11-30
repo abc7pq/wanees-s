@@ -11,7 +11,9 @@ import { minutesCount } from "./ar-count.ts";
 
 export type CompareTarget = { kind: "activity"; id: string; offeringId?: string } | { kind: "zone"; id: string };
 
-const norm = (value: string) => ` ${value.toLowerCase().replace(/[ً-ْـ]/g, "").replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه").replace(/[«»"'،؛,.!?؟:()\-—_/]+/g, " ").replace(/\s+/g, " ").trim()} `;
+/** One spelling for matching: no diacritics, unified letters, Latin digits, «KSA1» = «KSA 1», «كي اس اي ون» = «ksa 1». */
+export const norm = (value: string) => ` ${value.toLowerCase().replace(/[٠-٩]/g, (digit) => String("٠١٢٣٤٥٦٧٨٩".indexOf(digit))).replace(/([a-z\u0621-\u064A])(\d)/g, "$1 $2").replace(/(\d)([a-z\u0621-\u064A])/g, "$1 $2").replace(/[ً-ْـ]/g, "").replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه").replace(/[«»"'،؛,.!?؟:()\-—_/]+/g, " ").replace(/\s+/g, " ").trim()
+  .replace(/كي ?اس ?(?:اي|ايه|ا)(?= |$)/g, "ksa").replace(/ksa (?:ون|واحد)(?= |$)/g, "ksa 1").replace(/ksa (?:تو|اثنين|ثنتين)(?= |$)/g, "ksa 2")} `;
 
 // «قارن» is one way to ask. So is hesitating between two things, or asking which is better.
 const ASKS = / (?:قارن|قارني|قارنلي|قارن لي|مقارنه|المقارنه|الفرق|فرق|ايهم|ايهما|ايهن|اي واحد|اي وحده|اي واحده|وش احسن|ايش احسن|وش افضل|ايش افضل|وش الاحسن|وش الافضل|احسن|افضل|انسب|احلي|محتار|محتاره|محتارين|متردد|متردده|مترددين|مدري|ما ادري|مو عارف|مش عارف|اختار|نختار|compare|versus|vs|better|which|torn|decide) /;
@@ -32,6 +34,35 @@ function zoneAliases(name: string) {
   const full = norm(name).trim();
   const bare = full.replace(/^(?:منطقه|قريه|الحي|ساحه|حي|ركن|سوق) /, "");
   return [...new Set([full, bare, bare.split(" و")[0]])].filter((alias) => alias.length >= 3);
+}
+
+export type PlaceHit = { kind: "activity" | "zone" | "location"; id: string; name: string; zone: string | null; phrase: string; at: number };
+
+/**
+ * The places a sentence names, in the order said: activities, zones and gates (by label or alias, so
+ * «KSA1», «KSA 1» and «البوابة الرئيسية» are the same gate). A longer name wins over one inside it.
+ */
+export function placeMentions(text: string, site: Site): PlaceHit[] {
+  const value = norm(text);
+  const hits: PlaceHit[] = [];
+  const best = (phrases: string[]) => phrases.map((phrase) => norm(phrase).trim()).filter((phrase) => phrase.length >= 3)
+    .map((phrase) => ({ phrase, at: locate(value, phrase) })).filter((hit) => hit.at >= 0).sort((a, b) => b.phrase.length - a.phrase.length)[0];
+  for (const activity of site.activities.values()) {
+    const found = best([activity.name, activity.name.split("—")[0], activity.name_en ?? ""]);
+    if (found) hits.push({ kind: "activity", id: activity.id, name: activity.name, zone: activity.zone, ...found });
+  }
+  for (const zone of site.zones.values()) {
+    const found = zoneAliases(zone.name).map((phrase) => ({ phrase, at: locate(value, phrase) })).filter((hit) => hit.at >= 0).sort((a, b) => b.phrase.length - a.phrase.length)[0];
+    if (found) hits.push({ kind: "zone", id: zone.id, name: zone.name, zone: zone.id, ...found });
+  }
+  for (const location of site.locations.values()) {
+    if (location.type !== "ENTRANCE") continue;
+    const found = best([location.label, ...(location.aliases ?? [])]);
+    if (found) hits.push({ kind: "location", id: location.id, name: location.label, zone: location.zone ?? null, ...found });
+  }
+  const outer = hits.filter((hit) => !hits.some((other) => other !== hit && (other.phrase.length > hit.phrase.length || (other.phrase.length === hit.phrase.length && other.kind === "activity" && hit.kind !== "activity"))
+    && hit.at >= other.at && hit.at + hit.phrase.length <= other.at + other.phrase.length));
+  return outer.sort((a, b) => a.at - b.at);
 }
 
 /** Everything the catalog names that appears in the sentence: activities, what is sold inside them, zones. */

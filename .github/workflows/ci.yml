@@ -377,6 +377,11 @@ jobs:
       # visitor, one recommendation, and a pick that updates the route (docs/SMART_LIVE_COMPARISON.md).
       - name: Run the Smart Live Comparison tests
         run: npm run test:compare -- http://127.0.0.1:3100
+      # V9.4: the map and directions with no plan and from a named origin, a route understood from the plan,
+      # the visitor's own hours and budget kept, one short first-person line for the voice, and the
+      # suggestion as a scene of its own (refused: the same draft; accepted: that draft updated).
+      - name: Run the V9.4 experience tests
+        run: npm run test:v94 -- http://127.0.0.1:3100 http://127.0.0.1:3103
       - name: Show the server logs when a step failed
         if: failure()
         run: |

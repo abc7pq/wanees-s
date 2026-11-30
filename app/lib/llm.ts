@@ -258,10 +258,11 @@ async function openAiText(body: Record<string, unknown>, timeoutMs: number, mode
 function fallbackParse(text: string): ChatAction {
   const t = normalizeArabicText(text);
   if (/ابني|ابن|خطه جديده|ابغى مسار|ابي مسار|build|plan/.test(t)) return { action: "build", confidence: "high", needsClarification: false };
-  if (/اضف|ضيف|ضف|حطه|حطها|للمسار|ضيفه/.test(t)) return { action: "add", confidence: "medium", needsClarification: true };
+  // Whole words: «محطه» contains «حطه», so «شيل أول محطة» was read as «حطها» (fixed in V9.4).
+  if (/(?:^| )[وف]?(?:[اتن]?ضيف|[اتن]?ضف|[اتن]?حط)(?:ه|ها|هم|ي|يه|يها|وا|وه|وها)?(?: |$)|للمسار/.test(t)) return { action: "add", confidence: "medium", needsClarification: true };
   if (/قصر|قلل/.test(t)) return { action: "shorten", confidence: "high", needsClarification: false };
   if (/بدل|بديل|غير|ما حبيت/.test(t)) return { action: "swap", confidence: "medium", needsClarification: true };
-  if (/شل|احذف|الغ|ما ابي/.test(t)) return { action: "remove", confidence: "medium", needsClarification: true };
+  if (/شل|شيل|احذف|الغ|ما ابي/.test(t)) return { action: "remove", confidence: "medium", needsClarification: true };
   if (/ليش|لماذا|وش السبب|سبب|كيف اخترت|فسر|اشرح/.test(t)) return { action: "explain", confidence: "high", needsClarification: false };
   if (containsLocationPhrase(t)) return { action: "location", locationQuery: t, confidence: "high", needsClarification: false };
   if (/مشكلة|شكوى|موظف|مساعدة|ساعدني|تواصل|مسؤول/.test(t)) return { action: "help", confidence: "high", needsClarification: false };

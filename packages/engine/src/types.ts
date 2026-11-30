@@ -105,7 +105,7 @@ export interface Activity {
    * V9.2 prototype mode: which parts of this record the scenario engine completed (`item` = the whole
    * activity was generated). Absent on organizer data. Internal: it is never shown or spoken as a caveat.
    */
-  simulated?: { item?: boolean; price?: boolean; duration?: boolean; offerings?: boolean; description?: boolean };
+  simulated?: { item?: boolean; price?: boolean; duration?: boolean; offerings?: boolean; description?: boolean; schedule?: boolean };
   moods: string[];
   popularity: number;
   schedule: Schedule;

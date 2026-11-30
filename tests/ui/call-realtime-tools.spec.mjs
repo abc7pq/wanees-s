@@ -83,7 +83,7 @@ async function openCall(page) {
 test("the call shows, opens, adds and confirms through the app, and tells the model what is really on the screen", async ({ page }) => {
   test.setTimeout(180_000);
   const { call, started } = await openCall(page);
-  await expect(call.getByRole("status").first()).toContainText(/أستمع لك|ونيس يتكلم|أفهم طلبك/);
+  await expect(call.getByRole("status").first()).toContainText(/أستمع لك|أرد عليك|أفهم طلبك/);
 
   // The call starts with the real screen state, so the greeting never points at something that is not there.
   expect(started.body.screen).toContain("شاشة المكالمة الأساسية");
@@ -213,9 +213,15 @@ test("an interruption stops the reply at once, and an old result never overwrite
   // A request already at the engine when the visitor speaks again: the action is real (the route exists),
   // the result is marked old, and the screen the visitor is looking at is not replaced by it.
   const requestSeen = page.waitForRequest((request) => request.url().endsWith(`/events/${slug}/assistant`) && request.method() === "POST");
+  // The request is held on its way so the visitor always speaks while it is at the engine, however fast
+  // the server answers on this machine.
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route(`**/events/${slug}/assistant`, async (route) => { await held; await route.continue(); }, { times: 1 });
   const pending = await page.evaluate(() => window.__rt.begin("ask_wanees_engine", { request: "رتب لنا جولة ساعتين مع العائلة" }));
   await requestSeen;
   await page.evaluate(() => { window.__rt.emit({ type: "input_audio_buffer.speech_started" }); window.__rt.emit({ type: "input_audio_buffer.speech_stopped" }); });
+  release();
   const stale = await page.evaluate((id) => window.__rt.output(id), pending);
   expect(stale["قديمة"]).toBe(true);
   expect(stale["الحالة_الفعلية"]).toContain("المسار تغيّر فعلًا");
@@ -241,28 +247,226 @@ test("an interruption stops the reply at once, and an old result never overwrite
   expect((await sent(page)).some((event) => event.type === "response.create")).toBe(false);
 });
 
-test("a suggestion comes with the plan, is shown as a card, and a refusal is remembered", async ({ page }) => {
+// ————— Wanees V9.4: the scenes of a plan inside the call —————
+const shape = (itinerary) => (itinerary?.stops ?? []).map((stop) => `${stop.act_id}@${stop.start}-${stop.end}`).join(",");
+// WANEES says its line (or the app's nudge) and goes quiet: a spoken response that ends.
+const spokenTurn = (page) => page.evaluate(() => { window.__rt.emit({ type: "response.created" }); window.__rt.emit({ type: "response.done", response: { status: "completed", output: [] } }); });
+// The app's event reaches the voice as a nudge. Nudges are said one at a time (another one — «time to
+// move» — may be ahead of it in the queue), so the scripted model finishes its turn until this one is sent.
+const nudged = async (page, pattern) => {
+  const found = () => page.evaluate((source) => window.__rt.sent.some((event) => event.item?.role === "system" && new RegExp(source).test(event.item.content?.[0]?.text ?? "")), pattern);
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    if (await found()) return;
+    await page.waitForTimeout(400);
+    if (attempt % 3 === 2) await spokenTurn(page);
+  }
+  throw new Error(`no nudge matching ${pattern}`);
+};
+const PLAN_REQUEST = "أنا وخويي نبي جولة ثلاث ساعات، نحب الأكل والعروض";
+
+test("V9.4 scenes: the draft alone, then the suggestion alone, and a refusal brings the very same draft back", async ({ page }) => {
   test.setTimeout(180_000);
   const { call } = await openCall(page);
-  const built = await tool(page, "ask_wanees_engine", { request: "أنا وخويي نبي جولة ثلاث ساعات، نحب الأكل والعروض" });
+  const built = await tool(page, "ask_wanees_engine", { request: PLAN_REQUEST });
   expect(built.intent).toBe("build");
+  // Scene 1 — the draft, and one short line about it: the plan is on the screen, not in the voice.
+  expect(built.draft).toBe("جهزت لك الجدول، تقدر تطلع عليه.");
   expect(JSON.stringify(built.facts)).toContain("الموارد_المتبقية");
   const offer = built.facts["فرصة_مقترحة_تحتاج_موافقة_الزائر"];
   test.skip(!offer, "this plan left no real room for a suggestion on this clock");
-  // The opportunity came back inside the planning result itself, and is on the screen as a card.
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "plan");
+  const head = call.getByRole("group", { name: "ملخص مسودة الجدول" });
+  await expect(head).toContainText("مسودة");
+  await expect(head).toContainText(/محطات|محطتين|\d+ محطات/);
+  await expect(head).toContainText(/ريال|مجانًا/);
+  await expect(call.getByRole("button", { name: "أضيف الخطة إلى جدولي" })).toBeVisible();
+  await expect(call.getByRole("group", { name: /اقتراح من ونيس/ })).toHaveCount(0);
+  expect(built["اقتراح_لاحق"]).toContain("لا تذكره الآن");
+  expect(built["الشاشة"]).toContain("ملخص الجدول الظاهر");
+  expect(built["الشاشة"]).not.toContain("فرصة مقترحة ظاهرة");
+  expect(built["حالة_الجدول"]).toContain("بانتظار اعتماد الزائر");
+  const draft = shape(await storedPlan(page));
+  expect(draft).not.toContain(offer["المعرف"]);
+
+  // Scene 2 — after the line is said and a quiet moment, the suggestion takes the screen by itself.
+  await page.evaluate(() => { window.__rt.sent.length = 0; });
+  await spokenTurn(page);
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "offer", { timeout: 15_000 });
   const card = call.getByRole("group", { name: new RegExp(`اقتراح من ونيس: ${offer["الاسم"]}`) });
   await expect(card).toBeVisible();
-  expect(built["الشاشة"]).toContain(`فرصة مقترحة ظاهرة ببطاقتها وزر الإضافة: [${offer["المعرف"]}]`);
-  expect((await storedPlan(page)).stops.map((stop) => stop.act_id)).not.toContain(offer["المعرف"]);
+  await expect(call.getByRole("list", { name: "محطات الخطة" })).toHaveCount(0);
+  await expect(call.getByRole("button", { name: "أضفه" })).toBeVisible();
+  await expect(call.getByRole("button", { name: "لا شكرًا" })).toBeVisible();
+  // The voice is told what just appeared, with the one short line to say and the card's stable id.
+  await nudged(page, `<system_nudge>\\[حدث من التطبيق\\][\\s\\S]*\\[${offer["المعرف"]}\\][\\s\\S]*(?:أضيفه؟|وش رايكم)`);
+  await page.waitForFunction(() => window.__rt.sent.some((event) => event.item?.role === "system" && /<screen_state>[\s\S]*بطاقة اقتراح واحدة مستقلة/.test(event.item.content?.[0]?.text ?? "")), null, { timeout: 15_000 }).catch(() => undefined);
+  expect(shape(await storedPlan(page))).toBe(draft);
+  await spokenTurn(page);
 
-  // «لا شكرًا» → recorded, the card leaves, the route is untouched, and it is not offered again.
+  // Scene 4 — «لا»: recorded, the card leaves, and the same draft is back. Nothing is rebuilt.
   const declined = await tool(page, "decline_suggestion", { item_id: offer["المعرف"] });
   expect(declined.recorded).toBe(true);
+  expect(declined.note).toContain("أبشر، نخليه مثل ما هو.");
+  expect(declined["الشاشة"]).toContain("الجدول (مكوّن الجدول)");
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "plan");
   await expect(card).toHaveCount(0);
+  expect(shape(await storedPlan(page))).toBe(draft);
+  // It is not offered again, by itself or when asked.
+  await spokenTurn(page);
+  await page.waitForTimeout(4_000);
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "plan");
   const ideas = await tool(page, "ask_wanees_engine", { request: "وش أسوي بالوقت الباقي؟" });
   expect(ideas.intent).toBe("opportunity");
   expect(ideas.facts["فرصة_مقترحة_تحتاج_موافقة_الزائر"]?.["المعرف"]).not.toBe(offer["المعرف"]);
-  expect((await storedPlan(page)).stops.map((stop) => stop.act_id)).not.toContain(offer["المعرف"]);
+  expect(shape(await storedPlan(page))).toBe(draft);
+});
+
+test("V9.4 scenes: an accepted suggestion updates the same draft with the new stop marked, and only approval saves it", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { call } = await openCall(page);
+  const built = await tool(page, "ask_wanees_engine", { request: PLAN_REQUEST });
+  const offer = built.facts["فرصة_مقترحة_تحتاج_موافقة_الزائر"];
+  test.skip(!offer, "this plan left no real room for a suggestion on this clock");
+  const before = (await storedPlan(page)).stops.map((stop) => stop.act_id);
+  await spokenTurn(page);
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "offer", { timeout: 15_000 });
+  await spokenTurn(page);
+
+  // Scene 3 — «إيه أضفها» by voice: the engine adds it to the same draft.
+  const accepted = await tool(page, "ask_wanees_engine", { request: "أضفها", item_id: offer["المعرف"] });
+  expect(accepted.intent).toBe("add");
+  expect(accepted.draft).toBe("تم، أضفتها.");
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "plan");
+  const added = call.getByRole("list", { name: "محطات الخطة" }).locator("li.is-added");
+  await expect(added).toHaveCount(1);
+  await expect(added).toContainText(offer["الاسم"]);
+  await expect(added).toContainText("جديدة");
+  const now = (await storedPlan(page)).stops.map((stop) => stop.act_id);
+  expect(now.filter((id) => id !== offer["المعرف"])).toEqual(before);
+  expect(now).toContain(offer["المعرف"]);
+  // Still a draft: nothing was approved by the suggestion.
+  await expect(call.getByRole("group", { name: "ملخص مسودة الجدول" })).toContainText("مسودة");
+  expect(accepted["حالة_الجدول"]).toContain("بانتظار اعتماد الزائر");
+  await expect(call.getByText("تمت إضافة خطتكم إلى مساري")).toHaveCount(0);
+
+  // Scene 5 — the approval, by voice: the saved-plan scene, and the short line.
+  const saved = await tool(page, "confirm_plan");
+  expect(saved.saved).toBe(true);
+  expect(saved.note).toContain("تم، حفظته لك.");
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "saved");
+  await expect(call.getByText("تمت إضافة خطتكم إلى مساري")).toBeVisible();
+});
+
+test("V9.4 scenes by touch: «لا شكرًا» keeps the draft, the button approves, and an interruption during the change of scene wins", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { call } = await openCall(page);
+  const built = await tool(page, "ask_wanees_engine", { request: PLAN_REQUEST });
+  const offer = built.facts["فرصة_مقترحة_تحتاج_موافقة_الزائر"];
+  test.skip(!offer, "this plan left no real room for a suggestion on this clock");
+  const draft = shape(await storedPlan(page));
+  await spokenTurn(page);
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "offer", { timeout: 15_000 });
+  await spokenTurn(page);
+  await page.evaluate(() => { window.__rt.sent.length = 0; });
+  await call.getByRole("button", { name: "لا شكرًا" }).click();
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "plan");
+  expect(shape(await storedPlan(page))).toBe(draft);
+  await nudged(page, "<system_nudge>\\[حدث من التطبيق\\][\\s\\S]*أبشر، نخليه مثل ما هو\\.");
+  await spokenTurn(page);
+  // Approval by the button.
+  await page.evaluate(() => { window.__rt.sent.length = 0; });
+  await call.getByRole("button", { name: "أضيف الخطة إلى جدولي" }).click();
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "saved");
+  await nudged(page, "<system_nudge>\\[حدث من التطبيق\\][\\s\\S]*تم، حفظته لك\\.");
+  await spokenTurn(page);
+
+  // A new draft; the visitor speaks before the suggestion scene opens and asks for something else: the
+  // newer request owns the screen, and the suggestion never pops over it.
+  const again = await tool(page, "ask_wanees_engine", { request: "رتب لنا جولة ثلاث ساعات فيها أكل وعروض من جديد" });
+  if (again.intent === "build" && again["اقتراح_لاحق"]) {
+    await page.evaluate(() => {
+      const rt = window.__rt;
+      rt.emit({ type: "response.created" });
+      rt.emit({ type: "output_audio_buffer.started" });
+      rt.emit({ type: "input_audio_buffer.speech_started" });
+      rt.emit({ type: "output_audio_buffer.cleared" });
+      rt.emit({ type: "response.done", response: { status: "cancelled", output: [] } });
+      rt.emit({ type: "input_audio_buffer.speech_stopped" });
+    });
+    const route = await tool(page, "show_in_app", { view: "map" });
+    expect(route.shown).toBe(true);
+    await page.waitForTimeout(5_000);
+    await expect(call.locator(".vc")).toHaveAttribute("data-stage", "map");
+    await expect(call.getByRole("group", { name: /اقتراح من ونيس/ })).toHaveCount(0);
+  }
+});
+
+test("V9.4: the map and directions work with no plan, from a named origin, and add nothing to a plan", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { call, started } = await openCall(page);
+  // The voice the page asked for travels with the call request only when the address names a candidate.
+  expect(started.body.voice).toBeUndefined();
+  const map = await tool(page, "ask_wanees_engine", { request: "ورني الخريطة" });
+  expect(map.intent).toBe("location");
+  expect(map.draft).toBe("هذي الخريطة.");
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "map");
+  expect(map["الشاشة"]).toContain("خريطة الفعالية");
+  expect(await storedPlan(page)).toBeNull();
+
+  // «من ساحة المطاعم إلى المسرح المفتوح»: origin and destination, straight to the route.
+  const route = await tool(page, "ask_wanees_engine", { request: "دلني من ساحة المطاعم إلى المسرح المفتوح" });
+  expect(route.intent).toBe("location");
+  expect(route.draft).toBe("أبشر، هذا طريقك.");
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "nav");
+  expect(route["الشاشة"]).toMatch(/التوجيه مفتوح إلى \[sample-stage\]/);
+  expect(route["الشاشة"]).toContain("من ساحة المطاعم");
+  expect(await storedPlan(page)).toBeNull();
+
+  // The same through the app's own view tool, with a named start.
+  const shown = await tool(page, "show_in_app", { view: "directions", item_id: "sample-crafts", from_id: "sample-family" });
+  expect(shown.shown).toBe(true);
+  expect(shown["من"]).toBe("ركن العائلة");
+  expect(shown["الشاشة"]).toMatch(/التوجيه مفتوح إلى \[sample-crafts\]/);
+  expect((await tool(page, "show_in_app", { view: "directions", item_id: "sample-crafts", from_id: "مكان ما له وجود" })).reason).toBe("origin_not_found");
+  expect(await storedPlan(page)).toBeNull();
+
+  // A short answer leaves the map where it is: the call does not fall back to the robot screen.
+  const price = await tool(page, "ask_wanees_engine", { request: "كم سعر العجلة الدوارة؟" });
+  expect(price.intent).toBe("search");
+  await expect(call.locator(".vc")).not.toHaveAttribute("data-stage", "base");
+
+  // With a plan: «من محطة لمحطة» needs no question back, and the whole route is drawn on the map.
+  await tool(page, "ask_wanees_engine", { request: "رتب لنا جولة ثلاث ساعات مع العائلة" });
+  const stops = (await storedPlan(page)).stops.map((stop) => stop.act_id);
+  const leg = await tool(page, "ask_wanees_engine", { request: "اعرض لي الطريق من محطة لمحطة" });
+  expect(leg.draft).toBe("أبشر، هذا طريقك.");
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "nav");
+  expect(stops.some((id) => leg["الشاشة"].includes(`[${id}]`))).toBe(true);
+  const tour = await tool(page, "ask_wanees_engine", { request: "ورني المسار كامل على الخريطة" });
+  expect(tour.draft).toBe("هذا مسارك كامل على الخريطة.");
+  await expect(call.locator(".vc")).toHaveAttribute("data-stage", "map");
+  await expect(call.getByText("مسارك على الخريطة")).toBeVisible();
+  expect((await storedPlan(page)).stops.map((stop) => stop.act_id)).toEqual(stops);
+});
+
+test("V9.4: a candidate voice asked for in the address travels with the call request", async ({ page }) => {
+  test.setTimeout(120_000);
+  const started = await scriptedRealtime(page);
+  await page.unroute("**/assistant/call");
+  await page.route("**/assistant/call", async (route) => {
+    started.body = route.request().postDataJSON();
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: { clientSecret: "scripted", expiresAt: 0, model: "scripted", greeting: "", callCount: 1, voice: started.body.voice ?? "marin", persona: "male" } }) });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${visitor}/e/${slug}?voice=cedar`);
+  const open = page.getByRole("button", { name: /^مكالمة مع ونيس/ });
+  await expect(open).toBeEnabled();
+  await open.click();
+  const call = page.getByRole("dialog", { name: "محادثة صوتية مع ونيس" });
+  await call.getByRole("button", { name: "ابدأ المكالمة" }).click();
+  await page.waitForFunction(() => window.__rt?.sent.some((event) => event.type === "response.create"), null, { timeout: 30_000 });
+  expect(started.body.voice).toBe("cedar");
+  await expect(call.getByRole("status").first()).toContainText(/أستمع لك|أرد عليك|أفهم طلبك/);
 });
 
 // Smart Live Comparison: hesitating between two things shows them side by side, weighed for this visitor,

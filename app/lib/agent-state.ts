@@ -1,6 +1,7 @@
 // حالة الزائر كما يراها الوكيل: الكتالوج المنشور، ساعة الفعالية، الملف الشخصي، والمسار النشط.
 // مشتركة بين بدء المكالمة الحية والتنبيهات الاستباقية.
 import { Site } from "@/engine/site.ts";
+import { scheduleForVisit } from "@/lib/prototype-mode";
 import { prisma } from "@/lib/db";
 import { loadPublishedEventCatalog } from "@/lib/db-catalog";
 import { toEngineItinerary, type StoredItinerary } from "@/lib/assistant";
@@ -38,7 +39,7 @@ export async function loadVisitorAgentState(eventSlug: string, session: VisitorS
     // The real clock inside the visit window (as the text assistant uses), so a call or a nudge sees
     // the stop that is under way or just finished rather than the visit's start minute.
     nowMin: visitNowMinute(visit, clock.nowMinute),
-    site: new Site(catalogResult.catalog),
+    site: new Site(scheduleForVisit(catalogResult.catalog, session.preferences?.startMinute)),
     plan: latest ? toEngineItinerary(latest as unknown as StoredItinerary, catalogResult.catalog, visit.profile) : null,
   };
 }

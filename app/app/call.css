@@ -255,18 +255,25 @@ dialog.visitor-dialog.bottom-sheet.call-dialog {
 .vc[data-stage="map"] .vc-foot { position: relative; z-index: 2; background: linear-gradient(180deg, rgba(244, 241, 255, 0) 0, rgba(244, 241, 255, 0.92) 34%, #f4f1ff 100%); padding-top: 18px; }
 .vc[data-stage="map"] .vc-note { display: none; }
 
-/* one suggestion from WANEES under the plan it belongs to: a card with its reason, add, and «لا شكرًا» */
-.vc-opportunity { display: grid; grid-template-columns: 54px minmax(0, 1fr) auto; align-items: center; gap: 10px; flex: none; padding: 8px 10px; border-radius: 18px; background: #fff; border: 1.5px dashed rgba(122, 63, 230, 0.45); box-shadow: 0 4px 14px rgba(74, 40, 160, 0.1); animation: vc-rise 0.4s ease both; }
-.vc-opportunity .activity-art { width: 54px; aspect-ratio: 1; border-radius: 14px; }
-.vc-opportunity-text { display: grid; gap: 1px; min-width: 0; }
-.vc-opportunity-text > small:first-child { color: var(--vc-violet); font-size: 11.5px; font-weight: 700; }
-.vc-opportunity-text b { font-size: 14.5px; color: var(--vc-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vc-opportunity-why { color: var(--vc-ink-2); font-size: 12px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.vc-opportunity .vc-facts { justify-content: flex-start; gap: 4px 10px; margin-top: 2px; }
-.vc-opportunity .vc-facts > span { flex-direction: row; gap: 4px; font-size: 11.5px; }
-.vc-opportunity-actions { display: grid; gap: 6px; }
-.vc-opportunity .vc-chip { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 34px; padding: 4px 12px; white-space: nowrap; color: var(--vc-violet-deep); border-color: rgba(122, 63, 230, 0.4); }
-.vc-opportunity .vc-chip.is-primary { background: var(--vc-violet); border-color: var(--vc-violet); color: #fff; }
+/* V9.4 — the draft at a glance above its stops: state, stops, hours, cost and what is left of the budget */
+.vc-plan-head { display: flex; align-items: center; gap: 10px; flex: none; padding: 8px 12px; border-radius: 18px; background: rgba(255, 255, 255, 0.86); box-shadow: 0 4px 14px rgba(74, 40, 160, 0.1); }
+.vc-plan-state { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; background: #efe6ff; color: var(--vc-violet-deep); font-size: 12px; font-weight: 700; }
+.vc-plan-state.is-saved { background: #dff5ee; color: #00705f; }
+.vc-plan-head .vc-facts { flex: 1; justify-content: space-between; gap: 4px 10px; margin-top: 0; }
+.vc-plan-head .vc-facts > span { flex-direction: row; gap: 4px; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.vc-plan-head .vc-left { color: #00705f; }
+/* the stop the visitor just accepted stands out in the same draft */
+.vc-stops li.is-added > button { background: #f6f0ff; box-shadow: 0 0 0 3px rgba(122, 63, 230, 0.18), 0 8px 22px rgba(122, 63, 230, 0.2); animation: vc-rise 0.45s ease both; }
+
+/* V9.4 — one suggestion by itself (the draft is put aside until the visitor answers): what, how much, how long, where, why */
+.vc-offer-panel { justify-content: center; }
+.vc-offer { position: relative; display: grid; gap: 8px; justify-items: center; align-content: start; margin-top: 14px; padding: 12px 14px 16px; border: 2px solid var(--vc-gold, #e2b340); border-radius: 24px; background: #fff; color: var(--vc-ink); text-align: center; box-shadow: 0 12px 28px rgba(74, 40, 160, 0.2); animation: vc-rise 0.4s ease both; }
+.vc-offer .activity-art { width: min(100%, 300px); aspect-ratio: 16 / 9; border-radius: 18px; }
+.vc-offer > b { font-size: 19px; font-weight: 800; line-height: 1.4; }
+.vc-offer-highlight { padding: 3px 12px; border-radius: 999px; background: #fff4d6; color: #5c4300; font-size: 13px; font-weight: 700; }
+.vc-offer .vc-facts { gap: 6px 18px; }
+.vc-offer .vc-reco-why { margin: 2px 0 0; background: #f6f0ff; }
+@media (max-height: 700px) { .vc-offer .activity-art { aspect-ratio: 21 / 9; } }
 
 /* the fallback voice: one tap stops WANEES and listens */
 .vc-interrupt { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 4px 14px; background: #fff; color: var(--vc-violet-deep); border-color: rgba(122, 63, 230, 0.4); }
