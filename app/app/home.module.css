@@ -395,3 +395,8 @@
   margin: 0; padding: 12px 21px 15px;
   background: rgba(255, 255, 255, 0.9); border-block-start: 1px solid #e9e4fb;
 }
+
+/* «فريق العمل»: fixed at the bottom-left of the first page */
+.home a.teamButton { position: fixed; left: max(16px, env(safe-area-inset-left, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 30; display: inline-flex; align-items: center; gap: 7px; min-block-size: 46px; padding: 10px 18px; border-radius: 999px; background: linear-gradient(135deg, #7a3fe6, #4b22b0); color: #fff; font-size: 14.5px; font-weight: 700; text-decoration: none; box-shadow: 0 8px 22px rgba(75, 34, 176, 0.35); }
+.teamButton:hover { filter: brightness(1.08); }
+.teamButton:focus-visible { outline: 3px solid #fff; outline-offset: 2px; box-shadow: 0 0 0 6px #4b22b0; }
