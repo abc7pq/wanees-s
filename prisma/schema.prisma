@@ -350,6 +350,12 @@ model Activity {
   offerings         Json?
   /// Set by the organizer only; WANEES never marks an activity as trending by itself.
   trending          Boolean             @default(false)
+  /// V9.2 prototype mode: true for a row the scenario generator created (never organizer content). Such
+  /// rows are loaded only while WANEES_FEATURE_PROTOTYPE_SCENARIOS is on, and are never copied into a draft.
+  simulated         Boolean             @default(false)
+  /// V9.2 prototype mode: simulated completions (a missing price or duration, offerings) and how each was
+  /// derived. Validated by packages/engine/src/prototype.ts. Organizer columns are never overwritten.
+  prototype         Json?
   moods             String[]            @default([])
   accessibilityTags String[]            @default([])
   /// The walkway node at the entrance (a RouteNode stableKey in this version, same zone); null routes to the zone.
@@ -365,6 +371,7 @@ model Activity {
 
   @@unique([catalogVersionId, stableKey])
   @@index([catalogVersionId, zoneId])
+  @@index([catalogVersionId, simulated])
 }
 
 model Schedule {

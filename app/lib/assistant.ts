@@ -245,6 +245,10 @@ export type ActivitySource = {
   tags?: string[];
   minAge?: number;
   maxAge?: number;
+  /** What is sold inside (a product price, never the activity's own price). */
+  offerings?: Array<{ id: string; name: string; priceSar?: number; featured?: boolean; trending?: boolean }>;
+  /** Internal (V9.2 prototype mode): which parts the scenario engine completed. Never said to the visitor. */
+  simulated?: Activity["simulated"];
   sourceRef: string;
 };
 
@@ -700,6 +704,8 @@ export function sourceForActivity(activity: Activity, catalogVersionId: string):
     ...(activity.tags?.length ? { tags: activity.tags.slice(0, 6) } : {}),
     ...(activity.min_age != null ? { minAge: activity.min_age } : {}),
     ...(activity.max_age != null ? { maxAge: activity.max_age } : {}),
+    ...(activity.offerings?.length ? { offerings: activity.offerings.slice(0, 3).map((offering) => ({ id: offering.id, name: offering.name, ...(offering.price != null ? { priceSar: offering.price } : {}), ...(offering.featured ? { featured: true } : {}), ...(offering.trending ? { trending: true } : {}) })) } : {}),
+    ...(activity.simulated ? { simulated: activity.simulated } : {}),
     sourceRef: `catalog:${catalogVersionId}/activity:${activity.id}`,
   };
 }

@@ -70,6 +70,8 @@ export const FEATURE_FLAGS = {
   llmAdapter: "WANEES_FEATURE_LLM_ADAPTER",
   retentionJob: "WANEES_FEATURE_RETENTION_JOB",
   visitorRegistration: "WANEES_FEATURE_VISITOR_REGISTRATION",
+  /** V9.2 prototype mode: the scenario engine completes what the catalog lacks (packages/engine/src/prototype.ts). */
+  prototypeScenarios: "WANEES_FEATURE_PROTOTYPE_SCENARIOS",
 } as const;
 
 export type FeatureFlagName = (typeof FEATURE_FLAGS)[keyof typeof FEATURE_FLAGS];
@@ -80,6 +82,8 @@ export interface PublicFeatureFlags {
   map2dV2: boolean;
   llmAdapter: boolean;
   visitorRegistration: boolean;
+  /** True while part of what the visitor sees may be simulated prototype data; the app says so once. */
+  prototypeScenarios: boolean;
 }
 
 /** Version of the Arabic notice a visitor accepts before registering. Bump it when the wording changes. */

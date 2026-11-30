@@ -70,6 +70,11 @@ does go to the SMS provider (Twilio Verify) to deliver and check the code.
 
 ## Voice call
 
+V9.2 note: in prototype mode the catalog facts sent to the model may include values the scenario engine
+completed (a price, a duration, a signature product). They are catalog data about the event, never about
+the visitor: no personal data, age, health or safety condition is generated, and the `simulated` marker
+itself is not sent to the model.
+
 V9.1 note: the call's instructions are now built as separate context blocks (`buildCallInstructions` in
 `app/lib/realtime-session.ts`, values from `app/lib/agent-context.ts`): who the visitor is with, where they
 are, the visit's time and budget, the route with its stable catalog ids, the time and budget left, the

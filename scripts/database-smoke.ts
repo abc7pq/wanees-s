@@ -17,7 +17,8 @@ const marker = `smoke-${randomBytes(8).toString("hex")}`;
 try {
   const event = await prisma.event.findFirst({
     where: { slug: "boulevard-world-demo" },
-    include: { publishedCatalogVersion: { include: { routeNodes: true, routeEdges: true, activities: true, zones: true, contentSources: true } } },
+    // Organizer content only: rows the V9.2 scenario engine generated for the prototype are checked below.
+    include: { publishedCatalogVersion: { include: { routeNodes: true, routeEdges: true, activities: { where: { simulated: false } }, zones: true, contentSources: true } } },
   });
   if (!event?.publishedCatalogVersion) throw new Error("Boulevard World published catalog is missing");
   if (!event.publishedCatalogVersion.routeNodes.some((node) => node.type === "ENTRANCE")) throw new Error("Published catalog has no entrance node");
@@ -147,6 +148,36 @@ try {
   const trendingOffering = Array.isArray(sweets?.offerings) ? (sweets.offerings as Array<{ trending?: boolean; trend_note?: string }>).find((item) => item.trending) : undefined;
   if (!trendingOffering?.trend_note) throw new Error("The sample festival must seed an offering whose «trending» mark says what it rests on");
   if (event.publishedCatalogVersion.activities.some((activity) => activity.trending || (Array.isArray(activity.offerings) && activity.offerings.length))) throw new Error("Boulevard World publishes no offerings or trends; none may be invented");
+
+  // V9.2 prototype data: a generated row must say which generator made it and on what basis, the column
+  // holds an object, and the organizer's own columns stay untouched (a seeded price is never replaced).
+  for (const bad of [
+    { simulated: true, prototype: null, why: "a simulated row without its basis (Activity_simulated_has_basis_check)" },
+    { simulated: true, prototype: JSON.stringify({ generator: "scenario-v1" }), why: "a simulated row without a basis (Activity_simulated_has_basis_check)" },
+    { simulated: false, prototype: JSON.stringify(["not", "an", "object"]), why: "a prototype column that is not an object (Activity_prototype_object_check)" },
+  ]) {
+    let refused = false;
+    try {
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`UPDATE "Activity" SET "simulated" = $1, "prototype" = $2::jsonb WHERE "id" = $3`, bad.simulated, bad.prototype, event.publishedCatalogVersion!.activities[0].id);
+        throw new Error("rollback");
+      });
+    } catch (error) {
+      refused = (error as Error).message !== "rollback";
+    }
+    if (!refused) throw new Error(`The database must refuse ${bad.why}`);
+  }
+  const noPrice = await prisma.activity.findFirst({ where: { stableKey: "sample-face-paint", catalogVersion: { publishedForEvent: { slug: "sample-festival" } } }, select: { priceMinCents: true } });
+  if (!noPrice || noPrice.priceMinCents !== null) throw new Error("The sample festival must seed one activity published without a price (the organizer column stays empty)");
+  const noDuration = await prisma.activity.findFirst({ where: { stableKey: "sample-mini-train", catalogVersion: { publishedForEvent: { slug: "sample-festival" } } }, select: { durationMin: true } });
+  if (!noDuration || noDuration.durationMin !== 0) throw new Error("The sample festival must seed one activity published without a duration");
+  const generated = await prisma.activity.findMany({ where: { simulated: true }, select: { stableKey: true, prototype: true, sourceRefs: true, offerings: true, trending: true, reviewStatus: true } });
+  for (const row of generated) {
+    const data = row.prototype as { generator?: string; basis?: string; generated?: boolean } | null;
+    if (!data?.generator || !data.basis || data.generated !== true) throw new Error(`Generated activity ${row.stableKey} must record its generator and basis`);
+    if (!row.sourceRefs.some((ref) => ref.startsWith("prototype:"))) throw new Error(`Generated activity ${row.stableKey} must be marked with a prototype source reference`);
+    if (row.trending || (Array.isArray(row.offerings) && row.offerings.length) || row.reviewStatus === "VERIFIED") throw new Error(`Generated activity ${row.stableKey} must not use the organizer's own columns (trending, offerings, review)`);
+  }
 
   console.log(JSON.stringify({ event: event.slug, routeNodes: event.publishedCatalogVersion.routeNodes.length, routeEdges: event.publishedCatalogVersion.routeEdges.length, activities: event.publishedCatalogVersion.activities.length, rateLimitTableRows: rateLimitTable }));
 } finally {

@@ -264,6 +264,17 @@ jobs:
           WANEES_SMS_PROVIDER: test
           WANEES_TEST_OTP_CODE: "246810"
           WANEES_ALLOW_TEST_SMS: "true"
+      # Wanees V9.2: a fourth server on the same database with prototype mode off, to prove that nothing the
+      # scenario engine generated is read, planned or suggested once the flag is turned off.
+      - name: Start visitor app with prototype mode off
+        run: |
+          nohup npx next start -H 127.0.0.1 -p 3103 > /tmp/wanees-visitor-off.log 2>&1 &
+          echo $! > /tmp/wanees-visitor-off.pid
+        working-directory: app
+        env:
+          WANEES_FEATURE_PROTOTYPE_SCENARIOS: "false"
+          WANEES_ALLOW_CLOCK_OVERRIDE: "true"
+          WANEES_CLOCK_OVERRIDE_MINUTE: "1080"
       - name: Start admin app
         run: |
           nohup npm start > /tmp/wanees-admin.log 2>&1 &
@@ -349,6 +360,12 @@ jobs:
         run: |
           npm run test:v91 -- http://127.0.0.1:3100 sample-festival
           npm run test:v91 -- http://127.0.0.1:3100 boulevard-world-demo
+      # Wanees V9.2 §10: the eleven scenario-generation cases (an activity without a price or a duration, a
+      # zone without shop data, a small budget, little time, time and money left over, several changes in
+      # one call, a generated stop shown, added and navigated to, the same record in chat and call, no
+      # suitable opportunity, and prototype mode off).
+      - name: Run the V9.2 scenario generation tests
+        run: npm run test:v92 -- http://127.0.0.1:3100 http://127.0.0.1:3103
       - name: Run the agent eval on the sample festival (engine drafts, no model key)
         run: npm run ai:agent-eval -- http://127.0.0.1:3100 sample-festival
       - name: Publish a second venue catalog in the test database
@@ -358,7 +375,7 @@ jobs:
       - name: Show the server logs when a step failed
         if: failure()
         run: |
-          for log in /tmp/wanees-visitor.log /tmp/wanees-visitor-late.log /tmp/wanees-visitor-reg.log /tmp/wanees-admin.log; do
+          for log in /tmp/wanees-visitor.log /tmp/wanees-visitor-late.log /tmp/wanees-visitor-reg.log /tmp/wanees-visitor-off.log /tmp/wanees-admin.log; do
             [ -f "$log" ] || continue
             echo "::group::$log (last 200 lines)"
             tail -n 200 "$log"

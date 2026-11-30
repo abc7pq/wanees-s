@@ -95,42 +95,28 @@ assert.ok(plan.stops.length >= 2, "the family gets a real route");
   const bOpp = findOpportunities(boulevard, anyone, bPlan, anyone.start_min);
   for (const item of [bOpp.best, ...bOpp.others]) if (item) { assert.equal(item.trending, false); assert.equal(item.offering, undefined); }
 
-  // الوقت الفاضي وحده أضعف سبب: نص ساعة فاضية أو أكثر، شي قريب من المسار وما ياخذ أكثر من نص الباقي،
-  // ومرة وحدة في الزيارة. وإذا سأل الزائر «وش أسوي بالوقت الباقي؟» فسؤاله هو السبب.
+  // V9.2: وقت أو مبلغ متبقٍ ليس سببًا بحد ذاته. بدون سبب من البيانات لا يُقترح شيء من نفسه،
+  // وإذا سأل الزائر «وش أسوي بالوقت الباقي؟» فسؤاله هو السبب.
   const freeEnd = (plan) => anyone.start_min + anyone.duration_min - DEPARTURE_BUFFER_MIN - plan.stops.at(-1).end;
   let roomy = bPlan;
   while (roomy.stops.length > 2 && freeEnd(roomy) < 45) roomy = { ...roomy, stops: roomy.stops.slice(0, -1) };
   assert.ok(freeEnd(roomy) >= 45, "the test route leaves a real stretch free at the end");
   const quiet = findOpportunities(boulevard, anyone, roomy, anyone.start_min);
-  assert.ok(quiet.best, "a real free stretch and money left: one thing that fits is offered");
-  const spare = [quiet.best, ...quiet.others].filter((item) => item.kind === "free_time");
-  for (const item of spare) {
-    assert.ok(item.reasons.includes("يدخل في وقتكم الفاضي"), "the reason is the free time, not an invented attraction");
-    assert.ok(item.extraWalkMin <= 8, "close to the route");
-    assert.ok(item.groupCostSar === 0 || item.groupCostSar <= quiet.resources.budgetLeftSar / 2, "the money left is not spent just because it is there");
-    assert.ok(item.startsAtMinute + item.durationMin <= anyone.start_min + anyone.duration_min - DEPARTURE_BUFFER_MIN, "the walk out is kept");
-    assert.equal(item.trending, false);
-  }
-  assert.ok(!roomy.stops.some((stop) => stop.act_id === quiet.best.id));
-  // مرة وحدة: بعد أي عرض سابق في الزيارة، ما يرجع يملأ الوقت من نفسه.
-  const afterOffer = findOpportunities(boulevard, anyone, roomy, anyone.start_min, { offered: new Set(["anything-offered-before"]) });
-  assert.ok(![afterOffer.best, ...afterOffer.others].some((item) => item?.kind === "free_time"), "offered something already in this visit: free time alone is not pushed again");
-  // سأل الزائر: يرجع أفضل ما يدخل في الوقت حتى بعد عرض سابق.
-  const askedIdeas = findOpportunities(boulevard, anyone, roomy, anyone.start_min, { offered: new Set(["anything-offered-before"]), asked: true });
+  assert.ok(![quiet.best, ...quiet.others].some((item) => item?.kind === "free_time"), "time or money left over is never a reason by itself");
+  const askedIdeas = findOpportunities(boulevard, anyone, roomy, anyone.start_min, { asked: true });
   assert.ok(askedIdeas.best, "«وش أسوي بالوقت الباقي؟» with an hour free gets an answer");
-  // اللي شاله الزائر أو رفضه ما يرجع، ولا يرجع له شبيهه بحجة الوقت الفاضي.
-  if (quiet.best.kind === "free_time") {
-    const type = boulevard.activities.get(quiet.best.id).type;
-    const notBack = findOpportunities(boulevard, anyone, roomy, anyone.start_min, { declined: new Set([quiet.best.id]) });
-    assert.ok(![notBack.best, ...notBack.others].some((item) => item?.id === quiet.best.id), "what was turned down is never offered again");
-    assert.ok(![notBack.best, ...notBack.others].some((item) => item?.kind === "free_time" && boulevard.activities.get(item.id).type === type), "nor is its like, on free time alone");
-    const askedAfterNo = findOpportunities(boulevard, anyone, roomy, anyone.start_min, { declined: new Set([quiet.best.id]), asked: true });
-    assert.ok(![askedAfterNo.best, ...askedAfterNo.others].some((item) => item?.id === quiet.best.id), "even when the visitor asks for ideas");
+  for (const item of [askedIdeas.best, ...askedIdeas.others]) {
+    assert.ok(item.startsAtMinute + item.durationMin <= anyone.start_min + anyone.duration_min - DEPARTURE_BUFFER_MIN, "the walk out is kept");
+    assert.ok(askedIdeas.resources.budgetLeftSar == null || item.groupCostSar <= askedIdeas.resources.budgetLeftSar, "inside what is left");
+    assert.ok(!roomy.stops.some((stop) => stop.act_id === item.id));
   }
-  // أقل من نص ساعة فاضية: تبقى فسحة للزائر وما يُقترح شي من نفسه.
-  const tightProfile = { ...anyone, duration_min: (bPlan.stops.at(-1).end - anyone.start_min) + DEPARTURE_BUFFER_MIN + 20 };
-  const small = findOpportunities(boulevard, tightProfile, bPlan, anyone.start_min);
-  assert.ok(![small.best, ...small.others].some((item) => item?.kind === "free_time" && item.beforeStopName === null), "twenty free minutes at the end are left as breathing room");
+  // اللي شاله الزائر أو رفضه ما يرجع حتى لو سأل.
+  const askedAfterNo = findOpportunities(boulevard, anyone, roomy, anyone.start_min, { declined: new Set([askedIdeas.best.id]), asked: true });
+  assert.ok(![askedAfterNo.best, ...askedAfterNo.others].some((item) => item?.id === askedIdeas.best.id), "what was turned down is never offered again, even when asked for ideas");
+  // «لا تجبر نفسك على اقتراح شيء في كل رد»: بعد اقتراحين ما رد عليهم الزائر، يسكت ونيس إلا إذا سُئل.
+  const twoIgnored = findOpportunities(site, family, trimmed, 960, { offered: new Set(["sample-archery", "sample-vr"]) });
+  assert.equal(twoIgnored.best, null, "two suggestions went unanswered: nothing more is offered unprompted");
+  assert.ok(findOpportunities(site, family, trimmed, 960, { offered: new Set(["sample-archery", "sample-vr"]), asked: true }).best, "asked: an answer still comes");
 }
 
 // ————— نافذة الزيارة: «من 12 إلى 4» —————

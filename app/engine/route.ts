@@ -56,8 +56,16 @@ export function scoreCandidate(
   return s;
 }
 
-function eligible(site: Site, act: Activity, p: Profile): boolean {
+/**
+ * `requested`: the visitor asked for this very activity. A stop the scenario engine generated (V9.2
+ * prototype mode) is something WANEES may suggest; it joins a route only on the visitor's word, so the
+ * routes the planner builds by itself are made of the event's own activities first.
+ */
+function eligible(site: Site, act: Activity, p: Profile, requested = p.must_include.includes(act.id)): boolean {
   if (act.price_known === false || act.eligibility_known === false || p.avoid.includes(act.id)) return false;
+  // Published without a duration: it cannot be scheduled (prototype mode completes it before this point).
+  if (!(act.duration_min > 0)) return false;
+  if (act.simulated?.item && !requested) return false;
   if (p.companions_kids && !act.family) return false;
   if (!fitsVisitor(act, p)) return false;
   if (act.min_age !== undefined && p.companions_kids) {
@@ -72,11 +80,24 @@ export function partySize(p: Profile): number {
   return Math.max(1, Math.round(p.party_size ?? 1));
 }
 
-/** The budget is for the group; `spent` and `price` are per head. */
-function budgetOk(p: Profile, spent: number, price: number): boolean {
+/** The budget is for the group; `spent` and `price` are per head. `hold` is kept unspent (the reserve). */
+function budgetOk(p: Profile, spent: number, price: number, hold = 0): boolean {
   if (p.budget == null) return true;
-  return (spent + price) * partySize(p) <= p.budget;
+  return (spent + price) * partySize(p) <= p.budget - hold;
 }
+
+/**
+ * V9.2: a budget is a ceiling, not a target, and a visit needs breathing room. The stops the planner
+ * picks by itself leave the last stretch of the visit and part of the budget free; what the visitor asks
+ * for by name may use all of it. Short visits, the first three stops (a route is never left thin for the
+ * sake of the reserve) and free stops are not held back.
+ */
+export function planningReserve(p: Profile): { minutes: number; budget: number } {
+  const minutes = p.duration_min >= 240 ? 30 : p.duration_min >= 180 ? 25 : p.duration_min >= 120 ? 15 : 0;
+  return { minutes, budget: p.budget == null ? 0 : Math.round(p.budget * 0.15) };
+}
+/** The reserve starts to count once the route has this many stops. */
+const RESERVE_AFTER_STOPS = 3;
 
 /** One sit-down meal per three hours keeps a short visit from becoming a food crawl. */
 function mealLimit(p: Profile): number {
@@ -223,6 +244,7 @@ export function buildRoute(site: Site, p: Profile): Itinerary {
   let curZone = p.start_zone;
   let curTime = p.start_min;
   const pending = p.must_include.filter((id) => !p.avoid.includes(id));
+  const reserve = planningReserve(p);
 
   interface Cand {
     score: number;
@@ -242,7 +264,7 @@ export function buildRoute(site: Site, p: Profile): Itinerary {
     // it is filled only with stops that still let the visitor reach it, instead of idling until it starts.
     const reservations = pending.flatMap((id) => {
       const act = site.activities.get(id);
-      if (!act || used.has(id) || !eligible(site, act, p)) return [];
+      if (!act || used.has(id) || !eligible(site, act, p, true)) return [];
       const arrive = curTime + site.travelMin(curZone, act.zone);
       const st = slotStart(act, arrive);
       return st !== null && st - arrive > 15 ? [{ act, st }] : [];
@@ -262,14 +284,15 @@ export function buildRoute(site: Site, p: Profile): Itinerary {
       : undefined;
     for (const [aid, act] of site.activities) {
       if (used.has(aid) || p.avoid.includes(aid)) continue;
-      if (!eligible(site, act, p)) continue;
       const isPending = pending.includes(aid);
+      if (!eligible(site, act, p, isPending)) continue;
       if (!isPending && overMealLimit(act, p, selected)) continue;
       const arrive = curTime + site.travelMin(curZone, act.zone);
       const st = slotStart(act, arrive);
-      if (st === null || st + act.duration_min > endMin(p)) continue;
+      if (st === null || st + act.duration_min > endMin(p) - (isPending || stops.length < RESERVE_AFTER_STOPS ? 0 : reserve.minutes)) continue;
       if (!isPending && reservations.some((slot) => st + act.duration_min + site.travelMin(act.zone, slot.act.zone) > slot.st)) continue;
-      if (!budgetOk(p, spent, act.price)) continue;
+      // A paid stop the planner picks by itself leaves the reserve unspent; a free one costs nothing.
+      if (!budgetOk(p, spent, act.price, isPending || act.price === 0 ? 0 : reserve.budget)) continue;
       const walk = site.travelMin(curZone, act.zone);
       const wait = st - arrive;
       let sc = sequenceScore(site, act, st, wait, walk, p, selected);
@@ -514,7 +537,7 @@ export function replan(
         rep.id !== s.act_id &&
         !skip.has(rep.id) &&
         !takenElsewhere &&
-        eligible(site, rep, p)
+        eligible(site, rep, p, true)
       ) {
         explanations.push(
           `استبدلنا «${s.name}» بـ«${rep.name}» — أنسب مع نفس وقتك تقريبًا.`
@@ -579,7 +602,7 @@ export function replan(
   // them; otherwise it is appended by scheduleTail below if time allows.
   for (const activityId of priorityAdds) {
     const act = site.activities.get(activityId);
-    if (!act || skip.has(activityId) || !eligible(site, act, p)) continue;
+    if (!act || skip.has(activityId) || !eligible(site, act, p, true)) continue;
     if ([...fixed, ...keptFuture].some((stop) => stop.act_id === activityId)) continue;
     const requested: Stop = { act_id: activityId, zone: act.zone, start: 0, end: 0, walk_min: 0, wait_min: 0, price: act.price, name: act.name, note: "" };
     let placement: Stop[] | null = null;
@@ -681,17 +704,19 @@ function scheduleTail(
     .map((stop) => site.activities.get(stop.act_id))
     .filter((activity): activity is Activity => Boolean(activity));
   const out: Stop[] = [];
+  const reserve = planningReserve(p);
   for (;;) {
     let best: { score: number; aid: string; act: Activity; st: number; walk: number; wait: number } | null = null;
     for (const [aid, act] of site.activities) {
       if (used.has(aid) || skip.has(aid)) continue;
-      if (!eligible(site, act, p)) continue;
+      const asked = priority.has(aid);
+      if (!eligible(site, act, p, asked || p.must_include.includes(aid))) continue;
       const soFar = [...selected, ...out.map((stop) => site.activities.get(stop.act_id)).filter((activity): activity is Activity => Boolean(activity))];
-      if (!priority.has(aid) && overMealLimit(act, p, soFar)) continue;
+      if (!asked && overMealLimit(act, p, soFar)) continue;
       const arrive = Math.max(nowMin, curTime + site.travelMin(curZone, act.zone));
       const st = slotStart(act, arrive);
-      if (st === null || st + act.duration_min > endMin(p)) continue;
-      if (!budgetOk(p, spent, act.price)) continue;
+      if (st === null || st + act.duration_min > endMin(p) - (asked || kept.length + out.length < RESERVE_AFTER_STOPS ? 0 : reserve.minutes)) continue;
+      if (!budgetOk(p, spent, act.price, asked || act.price === 0 ? 0 : reserve.budget)) continue;
       const walk = site.travelMin(curZone, act.zone);
       const wait = st - arrive;
       const score = sequenceScore(

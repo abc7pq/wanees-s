@@ -362,8 +362,9 @@ function zoneServiceNodes(services: { kind: string; zone: string }[], zones: any
 /** Activities and their schedules for one catalog version; re-seeding removes stale rows. */
 async function seedActivities(catalogVersionId: string, zoneIds: Map<string, string>, activities: any[], sourceRefs: string[]) {
   // Re-seeding an older database: anything the current catalog no longer lists stops being offered.
+  // Rows the V9.2 scenario engine generated are not in any catalog file and are left alone.
   await db.activity.updateMany({
-    where: { catalogVersionId, stableKey: { notIn: activities.map((activity: any) => activity.id) } },
+    where: { catalogVersionId, simulated: false, stableKey: { notIn: activities.map((activity: any) => activity.id) } },
     data: { status: "EXPIRED" },
   });
 
@@ -376,8 +377,9 @@ async function seedActivities(catalogVersionId: string, zoneIds: Map<string, str
       nameEn: activity.name_en,
       type: activity.type,
       durationMin: activity.duration_min,
-      priceMinCents: centsFromSar(activity.price),
-      priceMaxCents: centsFromSar(activity.price),
+      // `price_known: false` in a catalog file = published without a price (the column stays empty).
+      priceMinCents: activity.price_known === false ? null : centsFromSar(activity.price),
+      priceMaxCents: activity.price_known === false ? null : centsFromSar(activity.price),
       ageMin: activity.min_age,
       familyFriendly: Boolean(activity.family),
       interests: activity.interests ?? [],

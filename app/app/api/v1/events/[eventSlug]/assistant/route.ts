@@ -455,10 +455,18 @@ export async function POST(request: Request, context: Context) {
     : null;
   const blockedActivities = live?.events.flatMap((event) => event.type === "cancel" || event.type === "delay" ? [event.activity] : []) ?? [];
   const planningBase = understoodVisit.profile;
-  const planningProfile = { ...planningBase, avoid: [...new Set([...planningBase.avoid, ...blockedActivities])] };
   // V9.1 (proactive intelligence): what the visitor refused is never offered again, what was offered once
   // is not pushed again, and something already tried or of a kind they rated badly is left out.
   const declinedOpportunities = new Set((contextToPersist ?? storedContext)?.declinedOpportunityIds ?? []);
+  // V9.2: asking for something by name takes back an earlier «no» to it (the last explicit word wins,
+  // and only for that one thing).
+  if (decision.intent === "add" && decision.targetId && declinedOpportunities.delete(decision.targetId)) {
+    contextToPersist = mergeAssistantContext(contextToPersist, { declinedOpportunityIds: [...declinedOpportunities] });
+    contextChanged = true;
+  }
+  // V9.2 (earlier constraints stay binding): a stop the visitor removed, or a suggestion they refused, does
+  // not come back when the route is rebuilt or refilled after a later change.
+  const planningProfile = { ...planningBase, avoid: [...new Set([...planningBase.avoid, ...blockedActivities, ...declinedOpportunities])] };
   const offeredOpportunities = new Set(storedContext?.offeredOpportunityIds ?? []);
   const triedBefore = new Set([...(session.previouslyVisited ?? []), ...(session.visitor?.visitedKeys ?? session.guestProfile?.visitedKeys ?? [])]);
   const dislikedTypes = new Set((storedContext?.stopFeedback ?? []).filter((item) => item.rating <= 2)

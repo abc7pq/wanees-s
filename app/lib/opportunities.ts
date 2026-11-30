@@ -13,10 +13,6 @@ import { clock12 } from "./clock-format.ts";
 export const DEPARTURE_BUFFER_MIN = 10;
 /** Slack left around an inserted opportunity, so the plan does not fill every minute. */
 const SLACK_MIN = 5;
-/** A free stretch this long is worth one quiet offer; shorter ones are left as breathing room. */
-const FREE_STRETCH_MIN = 30;
-/** How far off the route (minutes on foot) something may be to count as «close» for such an offer. */
-const FREE_STRETCH_WALK_MAX = 8;
 
 export type RemainingResources = {
   /** The minute the numbers were computed for (the event clock, or the visit start before it begins). */
@@ -102,7 +98,7 @@ export function remainingResources(site: Site, profile: Profile, plan: Itinerary
   };
 }
 
-export type OpportunityKind = "meal" | "trending" | "interest" | "show" | "fill_wait" | "free_time";
+export type OpportunityKind = "meal" | "trending" | "signature" | "interest" | "show" | "fill_wait" | "free_time";
 
 export type Opportunity = {
   /** The activity that would be added to the route (a stable catalog id). */
@@ -127,6 +123,8 @@ export type Opportunity = {
   beforeStopName: string | null;
   minAge?: number;
   trending: boolean;
+  /** Internal (V9.2): part of this suggestion is simulated prototype data. Never said to the visitor. */
+  simulated?: boolean;
   score: number;
 };
 
@@ -148,7 +146,7 @@ export type OpportunityOptions = {
 };
 
 function groupFits(act: Activity, profile: Profile) {
-  if (act.price_known === false || act.eligibility_known === false) return false;
+  if (act.price_known === false || act.eligibility_known === false || !(act.duration_min > 0)) return false;
   if (profile.avoid.includes(act.id)) return false;
   if (profile.companions_kids && !act.family) return false;
   if (!fitsVisitor(act, profile)) return false;
@@ -161,16 +159,22 @@ function trendingOffering(act: Activity) {
   return (act.offerings ?? []).find((offering) => offering.trending);
 }
 
+/** The item a zone is known for («مميز»), when the catalog has one inside this activity. */
+function signatureOffering(act: Activity) {
+  return (act.offerings ?? []).find((offering) => offering.featured);
+}
+
+/** Unprompted suggestions stop after this many went unanswered or refused in one visit. */
+const UNANSWERED_LIMIT = 2;
+
 /**
  * The best real opportunity on the visitor's own route, or none. An activity qualifies only when it
  * fits a free stretch (with slack, and without touching the walk out), the group's remaining budget,
  * the children's ages, and carries a reason from the data: a meal the route lacks, something the
  * organizer marked as trending, a named interest, a show about to start nearby, or a wait worth filling.
- * Free time alone is the weakest reason and is used with restraint: half an hour or more with nothing in
- * it, something close to the route that costs at most half of what is left, not the kind of thing the
- * visitor has turned down, and only while nothing has been offered yet in this visit (so at most once).
- * When the visitor asks what to do with the time left, the question is the reason and the best thing
- * that fits is the answer.
+ * V9.2: time or money left over is never a reason by itself. Free time counts only when the visitor
+ * asks what to do with it; then the question is the reason and the best thing that fits is the answer.
+ * After two suggestions went unanswered or refused in a visit, nothing more is offered unprompted.
  */
 export function findOpportunities(site: Site, profile: Profile, plan: Itinerary | null, nowMin: number, options: OpportunityOptions = {}): OpportunityAnalysis {
   const resources = remainingResources(site, profile, plan, nowMin);
@@ -190,8 +194,9 @@ export function findOpportunities(site: Site, profile: Profile, plan: Itinerary 
     const type = site.activities.get(stop.act_id)?.type;
     if (type) typeCount.set(type, (typeCount.get(type) ?? 0) + 1);
   }
-  const nothingOfferedYet = !options.offered?.size;
-  const turnedDownTypes = new Set([...(options.declined ?? [])].map((id) => site.activities.get(id)?.type));
+  // «لا تجبر نفسك على اقتراح شيء في كل رد»: two suggestions the visitor did not take up are enough.
+  const unanswered = [...(options.offered ?? [])].filter((id) => !inPlan.has(id)).length;
+  if (!options.asked && unanswered >= UNANSWERED_LIMIT) return { resources, best: null, others: [] };
 
   for (const act of site.activities.values()) {
     if (inPlan.has(act.id) || options.declined?.has(act.id)) continue;
@@ -215,8 +220,9 @@ export function findOpportunities(site: Site, profile: Profile, plan: Itinerary 
     }
     if (!placed) continue;
 
-    const offering = trendingOffering(act);
-    const trending = Boolean(act.trending || offering);
+    const signature = signatureOffering(act);
+    const offering = trendingOffering(act) ?? signature;
+    const trending = Boolean(act.trending || trendingOffering(act));
     const tags = activityTags(act);
     const matched = wanted.filter((tag) => tags.includes(tag));
     const personal = fitReasons(act, profile);
@@ -231,7 +237,13 @@ export function findOpportunities(site: Site, profile: Profile, plan: Itinerary 
     if (trending) {
       kind ??= "trending";
       score += 30;
-      reasons.push(offering?.trend_note ? `عليه ترند (${offering.trend_note})` : "عليه ترند حسب بيانات المنظّم");
+      // What the claim rests on is said only when the organizer wrote it; a simulated mark has no story to tell.
+      reasons.push(offering?.trend_note && !offering.simulated ? `عليه ترند (${offering.trend_note})` : offering?.simulated ? "عليه ترند" : "عليه ترند حسب بيانات المنظّم");
+    }
+    if (signature && placed.extraWalk <= 6) {
+      kind ??= "signature";
+      score += 22;
+      if (!trending) reasons.push(`مميز في ${site.zones.get(act.zone)?.name ?? "منطقته"}`);
     }
     if (matched.length || personal.length) {
       kind ??= "interest";
@@ -248,15 +260,11 @@ export function findOpportunities(site: Site, profile: Profile, plan: Itinerary 
       score += 15;
       reasons.push(`عندكم ${minutesCount(placed.idleBefore)} فاضية قبل «${placed.gap.beforeStop.name}»`);
     }
-    if (!kind) {
-      const modest = groupCost === 0 || resources.budgetLeftSar == null || groupCost <= resources.budgetLeftSar / 2;
-      const quietOffer = nothingOfferedYet && placed.idleBefore >= FREE_STRETCH_MIN && placed.extraWalk <= FREE_STRETCH_WALK_MAX && modest && !turnedDownTypes.has(act.type);
-      if (options.asked || quietOffer) {
-        kind = "free_time";
-        // More of what the route already has plenty of is the last thing to add.
-        score += 8 - 5 * (typeCount.get(act.type) ?? 0);
-        reasons.push("يدخل في وقتكم الفاضي");
-      }
+    if (!kind && options.asked) {
+      kind = "free_time";
+      // More of what the route already has plenty of is the last thing to add.
+      score += 8 - 5 * (typeCount.get(act.type) ?? 0);
+      reasons.push("يدخل في وقتكم الفاضي");
     }
     // No reason from the data, no suggestion: keeping the time or the money may be the better visit.
     if (!kind) continue;
@@ -269,7 +277,9 @@ export function findOpportunities(site: Site, profile: Profile, plan: Itinerary 
       kind,
       name: act.name,
       nameEn: act.name_en,
-      ...(offering ? { offering: { id: offering.id, name: offering.name, kind: offering.kind, priceSar: offering.price, trendNote: offering.trend_note } } : {}),
+      ...(offering ? { offering: { id: offering.id, name: offering.name, kind: offering.kind, priceSar: offering.price, trendNote: offering.simulated ? undefined : offering.trend_note } } : {}),
+      // Internal only (V9.2): completed by the scenario engine in prototype mode, not published by the organizer.
+      simulated: Boolean(act.simulated?.item || offering?.simulated),
       zone: act.zone,
       zoneName: site.zones.get(act.zone)?.name ?? act.zone,
       reason: reasons[0],

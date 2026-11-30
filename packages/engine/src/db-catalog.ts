@@ -1,5 +1,7 @@
 import { PITCH_EVENT_SLUG, PITCH_ORGANIZATION_SLUG, type VenueNavigation } from "../../contracts/src/index.ts";
 import { readOfferings } from "./offerings.ts";
+import { prototypeScenariosEnabled, readPrototypeData } from "./prototype.ts";
+import { ensureScenarioData } from "./prototype-store.ts";
 import type { Activity, Catalog, Schedule, Zone, Location, RouteGraph } from "./types.ts";
 import { prisma } from "./prisma.ts";
 
@@ -158,8 +160,13 @@ async function loadCatalogFresh(eventSlug: string) {
     }
     const event = matches[0];
 
-    const version = event?.publishedCatalogVersion;
+    let version = event?.publishedCatalogVersion;
     if (!event || !version) return null;
+    // V9.2 prototype mode: what the catalog lacks is completed once and stored with this version, inside
+    // the same load the planner already waits for (no extra tool call, nothing generated per reply).
+    if (prototypeScenariosEnabled() && await ensureScenarioData(version)) {
+      version = await prisma.catalogVersion.findUnique({ where: { id: version.id }, include: VERSION_INCLUDE }) ?? version;
+    }
     return mapCatalog(event, version);
   } catch (error) {
     // Callers turn null into "event unavailable", so a database failure must still leave a trace in production.
@@ -210,6 +217,9 @@ function findEventWithVersion() {
   return prisma.event.findFirst({ include: { venue: true, publishedCatalogVersion: { include: VERSION_INCLUDE } } });
 }
 
+/** Catalog files give the opening hours as hours (17) or minutes (1020); activity schedules are minutes. */
+const asMinute = (value: number) => (value < 100 ? value * 60 : value);
+
 function mapCatalog(event: Omit<CatalogEventRow, "publishedCatalogVersion">, version: CatalogVersionRow) {
   const zoneById = new Map(version.zones.map((zone) => [zone.id, zone]));
   const zones: Zone[] = version.zones.map((zone) => ({
@@ -220,33 +230,57 @@ function mapCatalog(event: Omit<CatalogEventRow, "publishedCatalogVersion">, ver
     popularity: zone.popularityWeight,
   }));
   const timezone = event.venue?.timezone ?? "Asia/Riyadh";
-  const activities: Activity[] = version.activities.filter((activity) => activity.status === "ACTIVE").map((activity) => {
+  // V9.2: simulated rows and completions are read only in prototype mode. With the flag off the catalog
+  // is exactly what the organizer published, and a missing price or duration stays missing.
+  const prototype = prototypeScenariosEnabled();
+  const site = siteConfig(event.name, version.config);
+  const activities: Activity[] = version.activities.filter((activity) => activity.status === "ACTIVE" && (prototype || !activity.simulated)).map((activity) => {
     const zone = zoneById.get(activity.zoneId);
+    const completed = prototype ? readPrototypeData(activity.prototype) : null;
+    const priceKnown = activity.priceMinCents !== null;
+    const priceCompleted = !priceKnown && completed?.priceCents !== undefined;
+    const durationKnown = activity.durationMin > 0;
+    const duration = durationKnown ? activity.durationMin : completed?.durationMin ?? 0;
+    const published = readOfferings(activity.offerings);
+    const offerings = published.length ? published : completed?.offerings ?? [];
+    const description = activity.descriptionAr ?? completed?.descriptionAr;
+    const simulated = {
+      ...(activity.simulated ? { item: true } : {}),
+      ...(priceCompleted ? { price: true } : {}),
+      ...(!durationKnown && duration > 0 ? { duration: true } : {}),
+      ...(!published.length && offerings.length ? { offerings: true } : {}),
+      ...(!activity.descriptionAr && description ? { description: true } : {}),
+    };
     return {
       id: activity.stableKey,
       name: activity.nameAr,
       name_en: activity.nameEn ?? undefined,
       zone: zone?.stableKey ?? "unknown",
       type: activity.type,
-      duration_min: activity.durationMin,
-      price: (activity.priceMaxCents ?? activity.priceMinCents ?? 0) / 100,
-      price_known: activity.priceMinCents !== null,
-      eligibility_known: activity.reviewStatus === "VERIFIED",
+      duration_min: duration,
+      price: priceKnown ? (activity.priceMaxCents ?? activity.priceMinCents ?? 0) / 100 : priceCompleted ? completed!.priceCents! / 100 : 0,
+      price_known: priceKnown || priceCompleted,
+      // A generated stop is a drink or a sweet by construction (prototype.ts): nothing to verify for age or safety.
+      eligibility_known: activity.reviewStatus === "VERIFIED" || activity.simulated,
       family: activity.familyFriendly,
       min_age: activity.ageMin ?? undefined,
       max_age: activity.ageMax ?? undefined,
       interests: activity.interests,
       tags: activity.tags,
-      description: activity.descriptionAr ?? undefined,
+      description: description ?? undefined,
       description_en: activity.descriptionEn ?? undefined,
       highlights: activity.highlightsAr.length ? activity.highlightsAr : undefined,
       // V9.1: offerings and the organizer's «trending» mark; absent when the organizer published none.
-      ...(readOfferings(activity.offerings).length ? { offerings: readOfferings(activity.offerings) } : {}),
+      ...(offerings.length ? { offerings } : {}),
       ...(activity.trending ? { trending: true } : {}),
+      ...(Object.keys(simulated).length ? { simulated } : {}),
       moods: activity.moods,
       ...(activity.entranceNodeKey ? { entrance_node: activity.entranceNodeKey } : {}),
       popularity: activity.popularityWeight,
-      schedule: scheduleForRows(activity.schedules, activity.durationMin, timezone),
+      // A generated stop is open whenever the event is.
+      schedule: activity.simulated && !activity.schedules.length
+        ? { type: "continuous", from: asMinute(site.opening.from), to: asMinute(site.opening.to) }
+        : scheduleForRows(activity.schedules, duration || 1, timezone),
     };
   });
   const locations: Location[] = version.routeNodes.map((node) => ({
@@ -304,7 +338,7 @@ function mapCatalog(event: Omit<CatalogEventRow, "publishedCatalogVersion">, ver
         note: "Loaded from the published WANEES catalog version.",
         currency: "SAR",
       },
-      site: siteConfig(event.name, version.config),
+      site,
       zones,
       activities,
       locations,

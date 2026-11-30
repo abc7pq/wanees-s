@@ -27,8 +27,8 @@ export const POST = withAdminApiContract(async function POST(request: Request, c
   const body = await request.json().catch(() => ({}));
   const versionId = typeof body?.versionId === "string" ? body.versionId : null;
   const version = versionId
-    ? await prisma.catalogVersion.findFirst({ where: { id: versionId, eventId: access.event.id }, include: { zones: true, activities: { include: { schedules: true } }, routeNodes: true, routeEdges: true, contentSources: true } })
-    : await prisma.catalogVersion.findFirst({ where: { eventId: access.event.id, status: "DRAFT" }, orderBy: { versionNumber: "desc" }, include: { zones: true, activities: { include: { schedules: true } }, routeNodes: true, routeEdges: true, contentSources: true } });
+    ? await prisma.catalogVersion.findFirst({ where: { id: versionId, eventId: access.event.id }, include: { zones: true, activities: { where: { simulated: false }, include: { schedules: true } }, routeNodes: true, routeEdges: true, contentSources: true } })
+    : await prisma.catalogVersion.findFirst({ where: { eventId: access.event.id, status: "DRAFT" }, orderBy: { versionNumber: "desc" }, include: { zones: true, activities: { where: { simulated: false }, include: { schedules: true } }, routeNodes: true, routeEdges: true, contentSources: true } });
   if (!version) return errorResponse("DRAFT_NOT_FOUND", "لم نجد نسخة draft قابلة للتحقق.", 404);
   if (version.status !== "DRAFT" && version.status !== "REJECTED") return errorResponse("VERSION_LOCKED", "هذه النسخة غير قابلة للتعديل في حالتها الحالية.", 409);
 

@@ -22,7 +22,9 @@ export const GET = withAdminApiContract(async function GET(request: Request, con
   const versions = await prisma.catalogVersion.findMany({
     where: { eventId: access.event.id },
     orderBy: { versionNumber: "desc" },
-    include: { _count: { select: { zones: true, activities: true, contentSources: true, routeNodes: true, routeEdges: true } } },
+    // Rows the V9.2 scenario engine generated for the visitor prototype are not organizer content: they are
+    // not counted, not listed and never copied into a draft (they would be published as if they were real).
+    include: { _count: { select: { zones: true, activities: { where: { simulated: false } }, contentSources: true, routeNodes: true, routeEdges: true } } },
   });
   const requestedVersion = new URL(request.url).searchParams.get("versionId");
   const selectedId = requestedVersion ?? access.event.publishedCatalogVersionId ?? versions[0]?.id;
@@ -31,7 +33,7 @@ export const GET = withAdminApiContract(async function GET(request: Request, con
         where: { id: selectedId, eventId: access.event.id },
         include: {
           zones: { orderBy: { stableKey: "asc" } },
-          activities: { orderBy: { stableKey: "asc" }, include: { zone: true, schedules: { orderBy: { startsAt: "asc" } } } },
+          activities: { where: { simulated: false }, orderBy: { stableKey: "asc" }, include: { zone: true, schedules: { orderBy: { startsAt: "asc" } } } },
           routeNodes: { orderBy: { stableKey: "asc" } },
           routeEdges: true,
           contentSources: true,
@@ -91,7 +93,7 @@ export const POST = withAdminApiContract(async function POST(request: Request, c
         where: { id: fromVersionId, eventId: access.event.id },
         include: {
           zones: true,
-          activities: { include: { schedules: true } },
+          activities: { where: { simulated: false }, include: { schedules: true } },
           routeNodes: true,
           routeEdges: true,
           contentSources: true,
@@ -102,7 +104,7 @@ export const POST = withAdminApiContract(async function POST(request: Request, c
         orderBy: { versionNumber: "desc" },
         include: {
           zones: true,
-          activities: { include: { schedules: true } },
+          activities: { where: { simulated: false }, include: { schedules: true } },
           routeNodes: true,
           routeEdges: true,
           contentSources: true,

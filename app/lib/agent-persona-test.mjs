@@ -14,11 +14,13 @@ const profile = { ...defaultProfile(), companions_kids: true, youngest_child_age
 const plan = buildRoute(site, profile);
 
 // ————— V9.1: برومتات ونيس الجديدة بديلة عن القديمة، لكل قناة —————
-assert.equal(PERSONA_VERSION, "wanees-agent-v9.1");
+// V9.2 يُدمج فوق V9.1: النسخة تتغير، وكل ما في V9.1 باقٍ إلا سطرين يمنعان استكمال البيانات (أسفل الملف).
+assert.equal(PERSONA_VERSION, "wanees-agent-v9.2");
 const CHANNELS = ["text", "voice", "call", "kiosk"];
 for (const channel of CHANNELS) {
-  const prompt = personaInstructions(channel);
-  assert.ok(prompt.startsWith("wanees-agent-v9.1"), `${channel}: the versioned V9.1 persona`);
+  // وضع النموذج الأولي مطفأ = برومتات V9.1 كما هي.
+  const prompt = personaInstructions(channel, false);
+  assert.ok(prompt.startsWith("wanees-agent-v9.2"), `${channel}: the versioned persona`);
   // 03 — WANEES CORE INTELLIGENCE
   for (const line of [
     "أنت «ونيس»، المرشد السعودي الذكي والشخصي للزائر داخل الفعالية.",
@@ -464,4 +466,77 @@ console.log("agent persona, visitor brief, grounding guard, and realtime call co
     assert.ok(!isProposalDecisionMessage(text), `not a decision: ${text}`);
   }
   console.log("typed proposal-decision detector tests passed");
+}
+
+
+// ————— V9.2: الاستكمال الذكي للبيانات — مدموج مع V9.1 في وضع النموذج الأولي، وغائب خارجه —————
+{
+  for (const channel of CHANNELS) {
+    const on = personaInstructions(channel, true);
+    const off = personaInstructions(channel, false);
+    // البرومت الإضافي حاضر بأقسامه كلها في وضع النموذج الأولي.
+    for (const line of [
+      "# الاستكمال الذكي للبيانات (وضع النموذج الأولي)",
+      "لا تجعل نقص بيانات الفعالية عائقًا أمام فهم الزائر أو التخطيط له أو اقتراح التجارب المناسبة.",
+      "تُستخدم البيانات الموجودة أولًا، ويُستكمل الناقص ببيانات محاكية واقعية ومدروسة",
+      "أسعار المنتجات والمطاعم والمقاهي",
+      "المتاجر والمحلات داخل المناطق",
+      "المنتجات المميزة والترندات",
+      "أوقات الانتظار والزحام التقديري",
+      "لا يُولَّد أكثر مما تحتاجه تجربة الزائر",
+      "# آلية التفكير عند نقص البيانات",
+      "استرجع جميع القيود والمعلومات السابقة.",
+      "ولا تنفذ كل الخطوات للطلبات البسيطة التي لا تحتاجها",
+      "# القيود السابقة إلزامية",
+      "الاقتراحات التي رفضها الزائر",
+      "الراحة وإمكانية الوصول",
+      "آخر تعديل صريح من الزائر يحدّث القيد المعني فقط، ولا يلغي بقية القيود السابقة.",
+      "لا تجعل الزائر يعيد ذكر ميزانيته أو وقته أو تفضيلاته عند كل تعديل",
+      "إذا غيّر نشاطًا واحدًا، حافظ على بقية الجدول والقيود",
+      "# واقعية الأسعار والتكاليف",
+      "فرّق في كلامك بين سعر الفرد وسعر المجموعة وسعر المنتج وسعر الدخول",
+      "لا يُخفَّض سعر نشاط معروف ولا تُغيَّر مدته لإجباره على ملاءمة ميزانية الزائر.",
+      "لا تفترض أن كامل الميزانية يجب إنفاقه.",
+      "أساس حساب واضح وقابل للتعديل",
+      "لا تقترح لمجرد وجود وقت أو مبلغ متبقٍ.",
+      "فيه هوت شوكليت مميز بطريقكم، وش رايك أضيفه؟",
+      "البيانات المحاكية ليست إجابات مؤقتة",
+      "متطابقة بين الشات والمكالمة والجدول والخريطة وبين الزوار",
+      "لا تجعل استكمال البيانات مجرد كلام",
+      "المواقع المحاكية مربوطة بمناطق ونقاط صالحة في خريطة النموذج",
+      "لا تحوّل نقص البيانات إلى سلسلة أسئلة.",
+      "لا تشرح آلية استكمال البيانات ولا التفاصيل التقنية أثناء المحادثة",
+      "لا تُختلق بيانات شخصية عن الزائر، ولا شروط سلامة، ولا معلومات طوارئ، ولا ضمانات ملاءمة لأنشطة خطرة.",
+      "لا تدّعِ تنفيذ حجوزات أو مدفوعات أو بلاغات حقيقية.",
+      "استنتج أكثر مما تسأل، ونفّذ أكثر مما تشرح",
+    ]) assert.ok(on.includes(line), `${channel} (prototype): «${line}»`);
+    // المحرك هو من يستكمل (القسم 10)، لا النموذج الصوتي.
+    assert.ok(on.includes("من يستكمل: محرك ونيس، لا أنت."), `${channel}: the engine completes, never the voice`);
+    assert.ok(on.includes("لا تولّد أنت ترندًا أو متجرًا أو منتجًا أو سعرًا من عندك."));
+    // صدق عند السؤال المباشر: نموذج أولي.
+    assert.ok(on.includes("قل بصدق وباختصار إنه نموذج أولي"));
+    // إزالة التعارض: السطران اللذان يمنعان الاستكمال مستبدلان، لا مكدّسان فوقهما.
+    assert.ok(!on.includes("لا تخترع ترندًا أو متجرًا أو منتجًا غير موجود في البيانات."), `${channel}: the V9.1 «no invented product» rule is replaced in prototype mode`);
+    assert.ok(!on.includes("دون اختلاق حقائق تشغيلية أو أسعار أو طرق أو مواعيد مؤكدة"), `${channel}: the V9.1 «do not complete» rule is replaced in prototype mode`);
+    assert.ok(on.includes("نقص بيانات الفعالية ليس سببًا لإيقاف تجربة الزائر."));
+    assert.equal(on.includes("{{"), false, "no unresolved placeholder");
+    // السلامة تبقى آخر ما في البرومت، وكل أقسام V9.1 الأخرى باقية.
+    assert.ok(on.trimEnd().endsWith("لا تدّعِ إرسال بلاغ أو استدعاء موظف أو تنفيذ إجراء إلا بعد تأكيد النظام."));
+    assert.ok(on.includes("# السلامة والموثوقية") && on.includes("# معرفة إمكانيات التطبيق") && on.includes("# الذكاء الاستباقي واكتشاف الفرص"));
+    // خارج وضع النموذج الأولي: لا شيء من V9.2، والقاعدتان الصارمتان في مكانهما.
+    assert.equal(off.includes("وضع النموذج الأولي"), false, `${channel}: no prototype instructions outside prototype mode`);
+    assert.equal(off.includes("محاكية"), false);
+    assert.ok(off.includes("لا تخترع ترندًا أو متجرًا أو منتجًا غير موجود في البيانات."));
+    assert.ok(off.includes("دون اختلاق حقائق تشغيلية أو أسعار أو طرق أو مواعيد مؤكدة"));
+    assert.equal(off.includes("{{"), false);
+  }
+  // الافتراضي يتبع العلم.
+  const saved = process.env.WANEES_FEATURE_PROTOTYPE_SCENARIOS;
+  process.env.WANEES_FEATURE_PROTOTYPE_SCENARIOS = "false";
+  assert.equal(personaInstructions("call").includes("وضع النموذج الأولي"), false, "flag off: the default prompt has no prototype section");
+  process.env.WANEES_FEATURE_PROTOTYPE_SCENARIOS = "true";
+  assert.ok(personaInstructions("call").includes("# الاستكمال الذكي للبيانات (وضع النموذج الأولي)"));
+  delete process.env.WANEES_FEATURE_PROTOTYPE_SCENARIOS;
+  assert.ok(personaInstructions("call").includes("# الاستكمال الذكي للبيانات (وضع النموذج الأولي)"), "on by default while WANEES is a prototype");
+  if (saved !== undefined) process.env.WANEES_FEATURE_PROTOTYPE_SCENARIOS = saved;
 }

@@ -304,6 +304,9 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
   // A link to an event that does not exist: retrying cannot help, so the page offers the home page instead.
   const [eventMissing, setEventMissing] = useState(false);
   const [map2dEnabled, setMap2dEnabled] = useState(true);
+  // V9.2: while the server runs in prototype mode, part of what is shown may be simulated; the app says so
+  // once, at the level of the screen, and the conversation is left natural.
+  const [prototypeMode, setPrototypeMode] = useState(false);
   const [selectedStartPoint, setSelectedStartPoint] = useState("");
   // Group size and youngest child's age: prices are per head, the budget is for the group,
   // and age limits are checked against the youngest child.
@@ -596,6 +599,7 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
         setEventNavigation(payload?.data?.navigation ?? null);
         setEventCatalog(catalog);
         setMap2dEnabled(payload?.meta?.features?.map2dV2 !== false);
+        setPrototypeMode(payload?.meta?.features?.prototypeScenarios === true);
         setEventLoadState("ready");
       })
       .catch(() => {
@@ -2451,7 +2455,7 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
                 ))}
               </div>
             )}
-            {isFixture && <p className="visitor-note">{isPitch ? "عرض تجريبي · الأسعار والمواعيد للشرح" : "موسم 2026-27"}</p>}
+            {(isFixture || prototypeMode) && <p className="visitor-note" data-prototype={prototypeMode || undefined}>{[isPitch ? "عرض تجريبي · الأسعار والمواعيد للشرح" : isFixture ? "موسم 2026-27" : "", prototypeMode ? "نموذج أولي، بعض التفاصيل تجريبية" : ""].filter(Boolean).join(" · ")}</p>}
             {isBuildingPlan && (
               <div className="chat-preview" aria-live="polite">
                 {openingText.trim() && <p className="chat-bubble mine"><bdi>{openingText.trim()}</bdi></p>}
@@ -2819,9 +2823,10 @@ function VisitorGuide({ eventSlug: suppliedEventSlug, allowLegacyFallback: suppl
               }}><Icon name="people" size={18}/> اطلب مساعدة</button>
             </div>
             {reading && <small className="visitor-note">الإشغال المرصود {Math.round(reading.level * 100)}%{reading.observation?.waitMinutes != null && ` · انتظار ${reading.observation.waitMinutes} د`} · {reading.source === "operator" ? "من المشغّل" : "من نظام الموقع"}</small>}
-            {(isFixture || lastLiveCheck) && <small className="visitor-note next-stop-foot">
-              {isFixture && (isPitch ? "عرض تجريبي، الأسعار والمواعيد توضيحية" : "الأسعار والمواعيد تقريبية")}
-              {isFixture && lastLiveCheck && <span aria-hidden="true"> · </span>}
+            {(isFixture || prototypeMode || lastLiveCheck) && <small className="visitor-note next-stop-foot">
+              {isFixture ? (isPitch ? "عرض تجريبي، الأسعار والمواعيد توضيحية" : "الأسعار والمواعيد تقريبية") : prototypeMode ? "نموذج أولي، بعض التفاصيل تجريبية" : ""}
+              {isFixture && prototypeMode && !isPitch && " · نموذج أولي"}
+              {(isFixture || prototypeMode) && lastLiveCheck && <span aria-hidden="true"> · </span>}
               {lastLiveCheck && <>آخر تحديث {venueTimeLabel(lastLiveCheck, eventTimezone)}</>}
             </small>}
           </section>

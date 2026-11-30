@@ -26,13 +26,9 @@ export async function GET(request: Request, context: Context) {
   const activity = state.site.activities.get(id);
   if (!activity) return jsonError(request, "ACTIVITY_NOT_FOUND", "ما لقيت هذا النشاط في بيانات الفعالية.", 404);
   const source = { ...sourceForActivity(activity, session.catalogVersionId), zoneName: state.site.zones.get(activity.zone)?.name ?? activity.zone, reasons: [] as string[] };
-  const offerings = (activity.offerings ?? []).map((offering) => ({
-    الاسم: offering.name,
-    ...(offering.price != null ? { السعر: offering.price === 0 ? "مجاني" : `${offering.price} ريال` } : {}),
-    ...(offering.trending ? { عليه_ترند: offering.trend_note ?? true } : {}),
-  }));
   return jsonData(request, {
     source,
-    facts: { ...compactSources([source])[0], ...(offerings.length ? { يُباع_فيه: offerings } : {}), في_مساره: Boolean(state.plan?.stops.some((stop) => stop.act_id === id)) },
+    // What is sold inside comes with the source itself (compactSources: «يُباع_فيه», each with its product price).
+    facts: { ...compactSources([source])[0], في_مساره: Boolean(state.plan?.stops.some((stop) => stop.act_id === id)) },
   }, { persistence: "none", catalogVersionId: session.catalogVersionId });
 }

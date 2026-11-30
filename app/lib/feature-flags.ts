@@ -14,6 +14,9 @@ const defaults: Record<FeatureFlagName, boolean> = {
   [FEATURE_FLAGS.retentionJob]: true,
   // Off by default: turning it on makes name + verified phone required before a visit starts.
   [FEATURE_FLAGS.visitorRegistration]: false,
+  // V9.2: on while WANEES is a prototype. Turn it off for real operation: simulated catalog data is then
+  // neither generated nor read (the same variable is read by packages/engine/src/prototype.ts).
+  [FEATURE_FLAGS.prototypeScenarios]: true,
 };
 
 function readBoolean(name: FeatureFlagName) {
@@ -34,5 +37,6 @@ export function getPublicFeatureFlags(): PublicFeatureFlags {
     map2dV2: readBoolean(FEATURE_FLAGS.map2dV2),
     llmAdapter: readBoolean(FEATURE_FLAGS.llmAdapter),
     visitorRegistration: readBoolean(FEATURE_FLAGS.visitorRegistration),
+    prototypeScenarios: readBoolean(FEATURE_FLAGS.prototypeScenarios),
   };
 }

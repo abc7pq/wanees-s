@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { BrandLogo, Mascot } from "@/components/Brand";
 import styles from "./home.module.css";
+import { FEATURE_FLAGS, isFeatureEnabled } from "@/lib/feature-flags";
 
 export const metadata: Metadata = {
   title: "ونيس | المرشد الذكي لزوار الفعاليات",
@@ -230,7 +231,7 @@ export default function Home() {
             <a href="#main-content" className={styles.footerBrand} aria-label="ونيس، الرئيسية">
               <BrandLogo height={48} wordmark label="" />
             </a>
-            <p>المرشد الذكي لزوار الفعاليات والمواسم<br />الأسعار والأوقات من كتالوج الفعالية المنشور، والزحام في المعاينة محاكاة.</p>
+            <p>المرشد الذكي لزوار الفعاليات والمواسم<br />الأسعار والأوقات من كتالوج الفعالية المنشور، والزحام في المعاينة محاكاة.{isFeatureEnabled(FEATURE_FLAGS.prototypeScenarios) && " نموذج أولي: ما ينقص الكتالوج يُستكمل ببيانات تجريبية."}</p>
             <a href="https://github.com/abc7pq/wanees_platform" className={styles.repoLink}>مستودع المشروع <Arrow direction="↗" /></a>
           </div>
           <div className={styles.footerBottom}>

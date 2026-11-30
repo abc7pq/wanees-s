@@ -47,6 +47,7 @@
     "test:agent-contract": "node scripts/agent-contract-smoke.mjs",
     "test:proposal-guard": "node scripts/proposal-guard-smoke.mjs",
     "test:v91": "node scripts/v91-conversation-smoke.mjs",
+    "test:v92": "node scripts/v92-scenario-smoke.mjs",
     "test:ui": "node tests/ui/run.mjs",
     "test:ui-guard": "node --test tests/ui/db-guard.test.mjs",
     "test:pitch": "node --experimental-strip-types scripts/pitch-smoke.mjs",

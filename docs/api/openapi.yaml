@@ -2482,6 +2482,14 @@ components:
           type: boolean
         visitorRegistration:
           type: boolean
+        prototypeScenarios:
+          type: boolean
+          description: >-
+            V9.2 prototype mode. True while the scenario engine completes what the catalog lacks (a
+            missing price or duration, one small signature stop per zone without shop data). Catalog
+            activities then may carry `simulated` (`item`, `price`, `duration`, `offerings`,
+            `description`) and offerings `simulated`/`featured`: internal markers, never shown as a
+            caveat. The client shows one screen-level notice that this is a prototype.
 
     VisitorProfileSummary:
       type: object
@@ -3165,10 +3173,13 @@ components:
           description: >-
             At most one suggestion on the visitor's route, with reasons taken from the catalog and the
             route (a meal the route lacks, an organizer-set trending offering, a named interest, a show
-            about to start, a wait worth filling, or, at most once per visit, half an hour or more of
-            free time with something close and modest that fits it). When the visitor asks what to do
-            with the time left, the best thing that fits is returned. An activity source with an
-            `opportunity` object (`kind`: meal | trending | interest | show | fill_wait | free_time,
+            about to start, a wait worth filling, a signature item of a zone on the route). Time or
+            money left over is never a reason by itself (V9.2); when the visitor asks what to do with
+            the time left, the best thing that fits is returned (`free_time`). After two suggestions
+            went unanswered nothing more is offered unprompted. In prototype mode
+            (`meta.features.prototypeScenarios`) the suggestion may be a stop the scenario engine
+            generated; `simulated` marks it internally. An activity source with an
+            `opportunity` object (`kind`: meal | trending | signature | interest | show | fill_wait | free_time,
             `offering`, `groupCostSar`, `extraWalkMin`, `startsAt`, `beforeStopName`, `trending`). It is
             never applied without the visitor's yes, and a stop the visitor removed or a suggestion
             they refused is not offered again in that visit.
