@@ -20,7 +20,15 @@ for (const url of [baseUrl, offUrl]) {
 
 async function visit(channel = "call", origin = baseUrl) {
   const api = `${origin}/api/v1/events/${eventSlug}`;
-  const started = await fetch(`${api}/session`, { method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify({ clientType: "web", locale: "ar-SA", entryPoint: "v92-smoke", preferences: { interests: [], optInPersist: false } }) });
+  // Visits are rate limited per address (20 a minute), and CI runs this right after other suites from the
+  // same address: a refused start waits for the window the server names, as a real client would.
+  let started;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    started = await fetch(`${api}/session`, { method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify({ clientType: "web", locale: "ar-SA", entryPoint: "v92-smoke", preferences: { interests: [], optInPersist: false } }) });
+    if (started.status !== 429) break;
+    const wait = Math.min(70, Math.max(5, Number(started.headers.get("retry-after")) || 65));
+    await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+  }
   assert.equal(started.status, 201, `session: ${started.status}`);
   const cookie = started.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
   const headers = { "content-type": "application/json", cookie, origin };

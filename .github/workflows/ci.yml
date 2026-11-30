@@ -360,18 +360,19 @@ jobs:
         run: |
           npm run test:v91 -- http://127.0.0.1:3100 sample-festival
           npm run test:v91 -- http://127.0.0.1:3100 boulevard-world-demo
-      # Wanees V9.2 §10: the eleven scenario-generation cases (an activity without a price or a duration, a
-      # zone without shop data, a small budget, little time, time and money left over, several changes in
-      # one call, a generated stop shown, added and navigated to, the same record in chat and call, no
-      # suitable opportunity, and prototype mode off).
-      - name: Run the V9.2 scenario generation tests
-        run: npm run test:v92 -- http://127.0.0.1:3100 http://127.0.0.1:3103
       - name: Run the agent eval on the sample festival (engine drafts, no model key)
         run: npm run ai:agent-eval -- http://127.0.0.1:3100 sample-festival
       - name: Publish a second venue catalog in the test database
         run: node scripts/catalog-publication-smoke.mjs
       - name: Run production concurrency smoke
         run: node scripts/load-test.mjs http://127.0.0.1:3100 120 12 1500
+      # Wanees V9.2 §10: the eleven scenario-generation cases (an activity without a price or a duration, a
+      # zone without shop data, a small budget, little time, time and money left over, several changes in
+      # one call, a generated stop shown, added and navigated to, the same record in chat and call, no
+      # suitable opportunity, and prototype mode off). Last, so the visits it starts do not eat into the
+      # per-address rate limit of the suites above; it waits out a refused start by itself.
+      - name: Run the V9.2 scenario generation tests
+        run: npm run test:v92 -- http://127.0.0.1:3100 http://127.0.0.1:3103
       - name: Show the server logs when a step failed
         if: failure()
         run: |
