@@ -38,13 +38,26 @@
 .whatsapp:hover, .linkedin:hover { filter: brightness(1.08); transform: translateY(-1px); }
 
 @media (max-width: 980px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .card { margin-block-start: calc((var(--i) - 2 * round(down, var(--i) / 2)) * 26px); } }
+/* Phone: two cards a row — photo on top, name and roles centred, then the two round-cornered icon buttons. */
 @media (max-width: 560px) {
-  .grid { grid-template-columns: 1fr; gap: 18px; }
-  .card { grid-template-columns: 42% 1fr; grid-template-rows: auto; margin-block-start: 0; transform: none; margin-inline-start: calc((var(--i) - 2 * round(down, var(--i) / 2)) * 14px); margin-inline-end: calc((1 - (var(--i) - 2 * round(down, var(--i) / 2))) * 14px); }
-  .photo { aspect-ratio: auto; block-size: 100%; min-block-size: 190px; }
-  .number { font-size: 40px; }
-  .body { align-content: center; padding: 14px; }
-  .body h2 { font-size: 19px; }
-  .actions { grid-template-columns: 1fr; }
+  .page { padding-inline: 14px; }
+  .intro { margin-block: 22px 22px; }
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .card { margin-block-start: 0; transform: none; border-radius: 24px; }
+  .card:hover, .card:focus-within { transform: translateY(-3px); }
+  .photo { aspect-ratio: 1 / 0.8; }
+  .photo::after { display: none; }
+  .number { display: none; }
+  .body { gap: 8px; padding: 12px 10px 14px; text-align: center; }
+  .body h2 { font-size: 17px; }
+  .roles { flex-direction: column; align-items: center; gap: 4px; }
+  .roles li { font-size: 11px; padding: 3px 9px; }
+  .roles li + li { background: none; color: rgba(255, 255, 255, 0.72); padding-block: 0; }
+  .actions { display: flex; justify-content: center; gap: 10px; margin-block-start: 2px; padding-block-start: 12px; border-block-start: 1px solid rgba(255, 255, 255, 0.14); }
+  .whatsapp, .linkedin { inline-size: 54px; min-block-size: 44px; border-radius: 14px; }
+  .whatsapp span, .linkedin span { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .whatsapp { background: #1fa855; color: #fff; }
+  .linkedin { background: #0a66c2; color: #fff; }
+  .whatsapp svg, .linkedin svg { inline-size: 24px; block-size: 24px; }
 }
 @media (prefers-reduced-motion: reduce) { .sky i, .card { animation: none; } .card, .photo img { transition: none; } }

@@ -50,8 +50,8 @@ export default function TeamPage() {
                 {member.roles.map((role) => <li key={role}>{role}</li>)}
               </ul>
               <div className={styles.actions}>
-                <a className={styles.whatsapp} href={`https://wa.me/${member.whatsapp}`} target="_blank" rel="noopener noreferrer" aria-label={`واتساب ${member.name} (يفتح في نافذة جديدة)`}><WhatsAppMark /> واتساب</a>
-                <a className={styles.linkedin} href={member.linkedin} target="_blank" rel="noopener noreferrer" aria-label={`${member.name} على لينكدإن (يفتح في نافذة جديدة)`}><LinkedInMark /> LinkedIn</a>
+                <a className={styles.whatsapp} href={`https://wa.me/${member.whatsapp}`} target="_blank" rel="noopener noreferrer" aria-label={`واتساب ${member.name} (يفتح في نافذة جديدة)`}><WhatsAppMark /><span>واتساب</span></a>
+                <a className={styles.linkedin} href={member.linkedin} target="_blank" rel="noopener noreferrer" aria-label={`${member.name} على لينكدإن (يفتح في نافذة جديدة)`}><LinkedInMark /><span>LinkedIn</span></a>
               </div>
             </div>
           </li>
